@@ -519,16 +519,16 @@ describe('Admin Auth API', () => {
     const bootstrapCookies = csrfResponse.headers['set-cookie'];
     const contextCookie = bootstrapCookies.find((cookie) => cookie.startsWith('csrf_context='));
     const csrfCookie = bootstrapCookies.find((cookie) => cookie.startsWith('csrf_token='));
-    expect(contextCookie).toContain('HttpOnly'); expect(contextCookie).toContain('Secure'); expect(contextCookie).toContain('SameSite=Strict'); expect(contextCookie).toContain('Path=/api/admin');
-    expect(csrfCookie).not.toContain('HttpOnly'); expect(csrfCookie).toContain('Secure'); expect(csrfCookie).toContain('SameSite=Strict'); expect(csrfCookie).toContain('Path=/api');
+    expect(contextCookie).toContain('HttpOnly'); expect(contextCookie).toContain('Secure'); expect(contextCookie).toContain('SameSite=None'); expect(contextCookie).toContain('Path=/api/admin');
+    expect(csrfCookie).not.toContain('HttpOnly'); expect(csrfCookie).toContain('Secure'); expect(csrfCookie).toContain('SameSite=None'); expect(csrfCookie).toContain('Path=/api');
     const cookieHeader = bootstrapCookies.map((cookie) => cookie.split(';', 1)[0]).join('; ');
     const login = await request(app).post('/api/admin/auth/login').set('Cookie', cookieHeader).set('X-CSRF-Token', csrfResponse.body.data.csrfToken)
       .send({ email: 'admin@test.local', password: 'TestPass123!' }).expect(200);
     const cookies = login.headers['set-cookie'];
     const access = cookies.find((cookie) => cookie.startsWith('staff_token='));
     const refresh = cookies.find((cookie) => cookie.startsWith('staff_refresh='));
-    expect(access).toContain('HttpOnly'); expect(access).toContain('Secure'); expect(access).toContain('SameSite=Strict'); expect(access).toContain('Path=/api'); expect(access).toContain('Max-Age=600');
-    expect(refresh).toContain('HttpOnly'); expect(refresh).toContain('Secure'); expect(refresh).toContain('SameSite=Strict'); expect(refresh).toContain('Path=/api/admin/auth'); expect(refresh).toContain('Max-Age=604800');
+    expect(access).toContain('HttpOnly'); expect(access).toContain('Secure'); expect(access).toContain('SameSite=None'); expect(access).toContain('Path=/api'); expect(access).toContain('Max-Age=600');
+    expect(refresh).toContain('HttpOnly'); expect(refresh).toContain('Secure'); expect(refresh).toContain('SameSite=None'); expect(refresh).toContain('Path=/api/admin/auth'); expect(refresh).toContain('Max-Age=604800');
   });
 
   it('rejects missing or mismatched CSRF tokens before any catalogue write', async () => {

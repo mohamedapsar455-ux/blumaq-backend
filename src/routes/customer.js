@@ -46,14 +46,17 @@ function cartOptionError(item, product) {
 
 function createRouter(env) {
   const router = express.Router();
-  const customerCookie = { httpOnly: true, secure: env.NODE_ENV === 'production', sameSite: 'strict', path: '/api/customer', maxAge: 24 * 60 * 60 * 1000 };
+  const isProduction = env.NODE_ENV === 'production';
+  const sameSite = isProduction ? 'none' : 'strict';
+  const customerCookie = { httpOnly: true, secure: isProduction, sameSite, path: '/api/customer', maxAge: 24 * 60 * 60 * 1000 };
   const clearCookie = (res) => res.clearCookie('customer_token', { path: customerCookie.path, httpOnly: true, secure: customerCookie.secure, sameSite: customerCookie.sameSite });
   const tokenHash = (token) => crypto.createHmac('sha256', env.REFRESH_TOKEN_SECRET).update(token).digest('hex');
   const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: Number(env.AUTH_LOGIN_LIMIT) || 8, standardHeaders: true, legacyHeaders: false });
   router.use((req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       const origin = req.get('origin');
-      if ((origin && origin !== env.USER_SITE_URL) || req.get('sec-fetch-site') === 'cross-site') return fail(res, 'Request origin is not allowed', 403, 'ORIGIN_DENIED');
+      if (origin && origin !== env.USER_SITE_URL) return fail(res, 'Request origin is not allowed', 403, 'ORIGIN_DENIED');
+      if (!isProduction && req.get('sec-fetch-site') === 'cross-site') return fail(res, 'Request origin is not allowed', 403, 'ORIGIN_DENIED');
     }
     next();
   });
@@ -192,7 +195,7 @@ function createRouter(env) {
       let owner = await resolveLiveCustomerOwner(req);
       if (!owner) {
         let guestId = req.cookies?.cart_guest;
-        if (!guestId || !/^[a-f\d]{64}$/i.test(guestId)) { guestId = crypto.randomBytes(32).toString('hex'); res.cookie('cart_guest', guestId, { httpOnly: true, secure: env.NODE_ENV === 'production', sameSite: 'strict', path: '/api', maxAge: 30 * 24 * 60 * 60 * 1000 }); }
+        if (!guestId || !/^[a-f\d]{64}$/i.test(guestId)) { guestId = crypto.randomBytes(32).toString('hex'); res.cookie('cart_guest', guestId, { httpOnly: true, secure: isProduction, sameSite, path: '/api', maxAge: 30 * 24 * 60 * 60 * 1000 }); }
         owner = { guestId };
       }
       const cart = await Cart.findOne(owner).populate({ path: 'items.product', match: publicProduct, select: 'sku slug name pricePaise compareAtPaise thumbnail images' }).lean();
@@ -226,7 +229,7 @@ function createRouter(env) {
       const availableIds = new Set((await Product.find({ _id: { $in: candidates.map((item) => item.product) }, ...publicProduct }).select('_id').lean()).map((product) => String(product._id)));
       const merged = new Map(); for (const item of candidates) { const entry = item.toObject(); if (!availableIds.has(String(entry.product))) continue; const key = keyOf(entry); const prior = merged.get(key); merged.set(key, { ...entry, qty: Math.min(5, (prior?.qty || 0) + entry.qty) }); }
       await Cart.findOneAndUpdate({ user: req.customer._id }, { $set: { items: [...merged.values()], expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) } }, { upsert: true, runValidators: true });
-      await Cart.deleteOne({ _id: guest._id }); res.clearCookie('cart_guest', { path: '/api', httpOnly: true, secure: env.NODE_ENV === 'production', sameSite: 'strict' });
+      await Cart.deleteOne({ _id: guest._id }); res.clearCookie('cart_guest', { path: '/api', httpOnly: true, secure: isProduction, sameSite });
       return success(res, { merged: true });
     } catch (error) { next(error); }
   });
