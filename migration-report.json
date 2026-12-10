@@ -1,0 +1,27 @@
+{
+  "runId": "static-1796323432563",
+  "startedAt": "2026-12-03T18:43:52.563Z",
+  "assets": {
+    "uploaded": 264,
+    "skipped": 0,
+    "errors": []
+  },
+  "categories": {
+    "created": 8,
+    "skipped": 0
+  },
+  "products": {
+    "created": 123,
+    "skipped": 0
+  },
+  "metalRates": {
+    "created": 4,
+    "skipped": 0
+  },
+  "businessSettings": true,
+  "unreferenced": {
+    "marked": 21
+  },
+  "finishedAt": "2026-12-03T18:47:59.628Z",
+  "duration": "247.1s"
+}

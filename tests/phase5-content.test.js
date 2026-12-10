@@ -1,0 +1,104 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
+import request from 'supertest';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import db from './helpers/db.js';
+const require = createRequire(import.meta.url);
+
+const env = {
+  NODE_ENV: 'test', JWT_STAFF_SECRET: 'phase5-test-staff-secret-'.repeat(3),
+  CSRF_SECRET: 'phase5-test-csrf-secret-'.repeat(3),
+};
+let app;
+let staff;
+let session;
+let staffCookie;
+let csrfToken;
+
+beforeAll(async () => {
+  await db.setupDB();
+  require('../src/models/index.js');
+  const Staff = mongoose.model('Staff');
+  const Session = mongoose.model('Session');
+  staff = await Staff.create({ name: 'Synthetic Content Admin', email: 'content-admin@test.local', passwordHash: 'synthetic-hash', isSuperAdmin: true, status: 'active' });
+  session = await Session.create({ subjectType: 'staff', subject: staff._id, refreshTokenHash: 'synthetic-refresh-hash', tokenVersion: 0, expiresAt: new Date(Date.now() + 60_000) });
+  const token = jwt.sign({ sub: String(staff._id), sid: String(session._id), type: 'staff', ver: 0 }, env.JWT_STAFF_SECRET, { algorithm: 'HS256', issuer: 'blumaq-admin', audience: 'blumaq-admin', expiresIn: 60 });
+  const nonce = 'synthetic-csrf-nonce';
+  const binding = String(session._id);
+  const signature = crypto.createHmac('sha256', env.CSRF_SECRET).update(`${binding}.${nonce}`).digest('base64url');
+  csrfToken = `${binding}.${nonce}.${signature}`;
+  staffCookie = `staff_token=${token}; csrf_token=${csrfToken}`;
+  const { createRouter } = require('../src/routes/phase5-content.js');
+  const { errorHandler } = require('../src/middleware/errorHandler.js');
+  app = express();
+  app.use(express.json());
+  app.use(cookieParser());
+  app.use('/api/admin/content', createRouter(env));
+  app.use(errorHandler);
+}, 120_000);
+
+afterAll(async () => { await db.teardownDB(); });
+
+describe('Phase 5 Banner and Announcement APIs', () => {
+  it('requires staff permission for banner listing', async () => {
+    expect((await request(app).get('/api/admin/content/banners')).status).toBe(401);
+    const response = await request(app).get('/api/admin/content/banners').set('Cookie', staffCookie);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ success: true, data: [], pagination: { total: 0 } });
+  });
+
+  it('creates only unpublished banners, rejects mass assignment, and enforces versioned updates', async () => {
+    const forbidden = await request(app).post('/api/admin/content/banners').set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ type: 'hero', published: true });
+    expect(forbidden.status).toBe(400);
+
+    const created = await request(app).post('/api/admin/content/banners').set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ type: 'hero', displayOrder: 0, bigTitle: 'Synthetic hero' });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect(created.body.data.published).toBe(false);
+    expect(created.body.data.bigTitle).toBe('Synthetic hero');
+    const id = created.body.data._id;
+    const version = created.body.data.__v;
+
+    const updated = await request(app).put(`/api/admin/content/banners/${id}`).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ version, bigTitle: 'Updated synthetic hero' });
+    expect(updated.status, JSON.stringify(updated.body)).toBe(200);
+    expect(updated.body.data.__v).toBe(version + 1);
+    const stale = await request(app).put(`/api/admin/content/banners/${id}`).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ version, bigTitle: 'Stale update' });
+    expect(stale.status).toBe(409);
+    expect(await mongoose.model('AuditLog').countDocuments({ entity: 'banner' })).toBe(2);
+  });
+
+  it('escapes announcement text and keeps a single active announcement on publication', async () => {
+    const Announcement = mongoose.model('Announcement');
+    const other = await Announcement.create({ text: 'Existing', status: 'active' });
+    const created = await request(app).post('/api/admin/content/announcements').set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ text: '<img src=x onerror=alert(1)>' });
+    expect(created.status).toBe(201);
+    expect(created.body.data.status).toBe('inactive');
+    expect(created.body.data.text).toBe('&lt;img src=x onerror=alert(1)&gt;');
+
+    const activated = await request(app).put(`/api/admin/content/announcements/${created.body.data._id}`).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ version: created.body.data.__v, status: 'active' });
+    expect(activated.status).toBe(200);
+    expect(activated.body.data.publishedAt).toBeTruthy();
+    expect(await Announcement.countDocuments({ status: 'active' })).toBe(1);
+    const deactivated = await Announcement.findById(other._id);
+    expect(deactivated.status).toBe('inactive');
+    expect(deactivated.publishedAt).toBeUndefined();
+    expect(deactivated.__v).toBe(other.__v + 1);
+    const auditEvents = await mongoose.model('AuditLog').find({ entity: 'announcement' }).select('action').lean();
+    expect(auditEvents.map(({ action }) => action)).toEqual(expect.arrayContaining(['announcement.create','announcement.update','announcement.deactivate']));
+  });
+
+  it('requires session CSRF for banner and announcement mutations', async () => {
+    const response = await request(app).post('/api/admin/content/banners').set('Cookie', staffCookie).send({ type: 'hero' });
+    expect(response.status).toBe(403);
+    expect(response.body.error.code).toBe('CSRF_INVALID');
+  });
+});

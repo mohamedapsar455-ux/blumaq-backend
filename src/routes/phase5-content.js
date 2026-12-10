@@ -1,0 +1,213 @@
+const express = require('express');
+const mongoose = require('mongoose');
+const { z } = require('zod');
+const Banner = require('../models/Banner');
+const Announcement = require('../models/Announcement');
+const Asset = require('../models/Asset');
+const { requireStaff, requirePermission } = require('../middleware/auth');
+const { createCsrf } = require('../middleware/csrf');
+const { withAuditedMutation, writeAuditEvent } = require('../services/audit.service');
+const { success, created, paginated, fail } = require('../utils/response');
+const { AppError } = require('../utils/AppError');
+
+const bannerTypes = ['hero', 'promo_duo', 'poster', 'education', 'listing', 'campaign'];
+const colors = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const objectId = z.string().refine((value) => mongoose.Types.ObjectId.isValid(value), 'Invalid asset ID');
+const optionalText = (max) => z.string().trim().max(max).transform(escapeHtml).optional();
+const buttonSchema = z.object({ name: z.string().trim().max(80), link: z.string().trim().max(500) }).strict();
+const layoutSchema = z.object({
+  theme: z.enum(['navy', 'teal', 'photo']).optional(),
+  gemImage: objectId.optional(),
+  scatterImage: objectId.optional(),
+  objectPosition: z.string().trim().max(80).optional(),
+}).strict();
+const bannerFields = {
+  type: z.enum(bannerTypes), image: objectId.optional(), mobileImage: objectId.optional(),
+  smallTitle: optionalText(120), bigTitle: optionalText(180), description: optionalText(1000),
+  button1: buttonSchema.optional(), button2: buttonSchema.optional(), layout: layoutSchema.optional(),
+  displayOrder: z.number().int().min(0).max(100).optional(),
+  startsAt: z.coerce.date().optional(), endsAt: z.coerce.date().optional(),
+};
+const bannerCreate = z.object(bannerFields).strict();
+const bannerUpdate = z.object({ ...Object.fromEntries(Object.entries(bannerFields).map(([key, value]) => [key, value.optional()])), version: z.number().int().min(0) }).strict();
+const announcementCreate = z.object({
+  text: z.string().trim().min(1).max(200), backgroundColor: colors.optional(), textColor: colors.optional(),
+  status: z.enum(['active', 'inactive']).optional(),
+}).strict();
+const announcementUpdate = z.object({
+  text: z.string().trim().min(1).max(200).optional(), backgroundColor: colors.optional(), textColor: colors.optional(),
+  status: z.enum(['active', 'inactive']).optional(), version: z.number().int().min(0),
+}).strict();
+const pageQuery = z.object({ page: z.coerce.number().int().min(1).default(1), limit: z.coerce.number().int().min(1).max(100).default(20), type: z.enum(bannerTypes).optional(), published: z.enum(['true', 'false']).optional(), q: z.string().trim().max(100).optional() }).strict();
+const safeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function escapeHtml(value) {
+  return value.replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+}
+
+function safeLink(value) {
+  if (!value || /[\u0000-\u001f\\]/.test(value)) return false;
+  if (value.startsWith('/') && !value.startsWith('//')) return true;
+  if (value.startsWith('#')) return true;
+  try { return new URL(value).protocol === 'https:'; } catch { return false; }
+}
+
+async function validateBannerAssets(data, session) {
+  const assetIds = [data.image, data.mobileImage, data.layout?.gemImage, data.layout?.scatterImage].filter(Boolean);
+  if (!assetIds.length) return;
+  const uniqueIds = [...new Set(assetIds.map(String))];
+  if (uniqueIds.some((id) => !mongoose.Types.ObjectId.isValid(id))) throw new AppError('Invalid banner image reference', 400, 'INVALID_ASSET');
+  const found = await Asset.find({ _id: { $in: uniqueIds }, assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// }).session(session).select('_id').lean();
+  if (found.length !== uniqueIds.length) throw new AppError('Select active public banner images', 400, 'INVALID_ASSET');
+}
+
+async function syncBannerAssetUsage(previous, next, bannerId, session) {
+  const refs = (document) => [document.image, document.mobileImage, document.layout?.gemImage, document.layout?.scatterImage].filter(Boolean).map(String);
+  const oldIds = new Set(refs(previous || {}));
+  const newIds = new Set(refs(next || {}));
+  for (const id of oldIds) if (!newIds.has(id)) await Asset.updateOne({ _id: id }, { $pull: { usage: { model: 'Banner', docId: bannerId } } }, { session });
+  for (const id of newIds) if (!oldIds.has(id)) await Asset.updateOne({ _id: id }, { $addToSet: { usage: { model: 'Banner', docId: bannerId, field: 'image' } } }, { session });
+}
+
+function createRouter(env) {
+  const router = express.Router();
+  const staffAuth = requireStaff(env.JWT_STAFF_SECRET, { localAdminAuthBypass: env.LOCAL_ADMIN_AUTH_BYPASS === 'true' });
+  const csrf = createCsrf(env);
+
+  router.get('/banners', staffAuth, requirePermission('banner.view'), async (req, res, next) => {
+    try {
+      const query = pageQuery.parse(req.query);
+      const filter = {};
+      if (query.type) filter.type = query.type;
+      if (query.published !== undefined) filter.published = query.published === 'true';
+      if (query.q) filter.$or = [{ smallTitle: { $regex: safeRegex(query.q), $options: 'i' } }, { bigTitle: { $regex: safeRegex(query.q), $options: 'i' } }, { description: { $regex: safeRegex(query.q), $options: 'i' } }];
+      const [docs, total] = await Promise.all([
+        Banner.find(filter).populate('image mobileImage layout.gemImage layout.scatterImage', 'filename mimeType variants width height assetType').sort({ displayOrder: 1, _id: 1 }).skip((query.page - 1) * query.limit).limit(query.limit).lean(),
+        Banner.countDocuments(filter),
+      ]);
+      return paginated(res, { docs, total, page: query.page, limit: query.limit });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid banner list query', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  // Creation is draft-only; the reference does not establish scheduling or publication rules.
+  router.post('/banners', staffAuth, requirePermission('banner.create'), csrf.session, async (req, res, next) => {
+    try {
+      const data = bannerCreate.parse(req.body);
+      if (data.startsAt && data.endsAt && data.startsAt >= data.endsAt) throw new AppError('Banner end time must follow its start time', 400, 'VALIDATION_ERROR');
+      for (const button of [data.button1, data.button2].filter(Boolean)) if (!safeLink(button.link)) throw new AppError('Banner buttons must use a safe HTTPS or same-site link', 400, 'INVALID_LINK');
+      const doc = await withAuditedMutation(req, { action: 'banner.create', entity: 'banner', diff: { fields: Object.keys(data) } }, async (session) => {
+        await validateBannerAssets(data, session);
+        const [createdBanner] = await Banner.create([{ ...data, published: false }], { session });
+        await syncBannerAssetUsage(null, createdBanner, createdBanner._id, session);
+        return createdBanner;
+      });
+      return created(res, doc);
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid banner data', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  router.put('/banners/:id', staffAuth, requirePermission('banner.update'), csrf.session, async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new AppError('Invalid banner ID', 400, 'INVALID_ID');
+      const { version, ...data } = bannerUpdate.parse(req.body);
+      if (!Object.keys(data).length) throw new AppError('No banner fields supplied', 400, 'VALIDATION_ERROR');
+      const existing = await Banner.findById(req.params.id).lean();
+      if (!existing) return fail(res, 'Banner not found', 404, 'NOT_FOUND');
+      const merged = { ...existing, ...data, layout: data.layout ? { ...existing.layout, ...data.layout } : existing.layout };
+      if (merged.startsAt && merged.endsAt && merged.startsAt >= merged.endsAt) throw new AppError('Banner end time must follow its start time', 400, 'VALIDATION_ERROR');
+      for (const button of [merged.button1, merged.button2].filter(Boolean)) if (!safeLink(button.link)) throw new AppError('Banner buttons must use a safe HTTPS or same-site link', 400, 'INVALID_LINK');
+      const updated = await withAuditedMutation(req, { action: 'banner.update', entity: 'banner', entityId: existing._id, diff: { fields: Object.keys(data) } }, async (session) => {
+        const current = await Banner.findOne({ _id: req.params.id, __v: version }).session(session);
+        if (!current) throw new AppError('Banner changed; reload before saving', 409, 'VERSION_CONFLICT');
+        await validateBannerAssets(merged, session);
+        const previous = current.toObject();
+        current.set(data.layout ? { ...data, layout: merged.layout } : data);
+        current.__v += 1;
+        await current.save({ session, validateModifiedOnly: true });
+        await syncBannerAssetUsage(previous, current, current._id, session);
+        return current;
+      });
+      return success(res, updated);
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid banner data', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  router.get('/announcements', staffAuth, requirePermission('promotion.announcement'), async (_req, res, next) => {
+    try {
+      const docs = await Announcement.find({}).sort({ updatedAt: -1, _id: 1 }).lean();
+      return success(res, docs);
+    } catch (error) { next(error); }
+  });
+
+  // The storefront renders announcement text as HTML. Store escaped text so this
+  // API cannot turn the existing sink into an executable markup channel.
+  router.post('/announcements', staffAuth, requirePermission('promotion.announcement'), csrf.session, async (req, res, next) => {
+    try {
+      const data = announcementCreate.parse(req.body);
+      if (data.status === 'active') throw new AppError('Create announcements inactive, then activate through a versioned update', 400, 'VALIDATION_ERROR');
+      const doc = await withAuditedMutation(req, { action: 'announcement.create', entity: 'announcement', diff: { fields: ['text', 'backgroundColor', 'textColor', 'status'] } }, async (session) => {
+        const [createdAnnouncement] = await Announcement.create([{
+          text: escapeHtml(data.text), backgroundColor: data.backgroundColor, textColor: data.textColor, status: 'inactive',
+        }], { session });
+        return createdAnnouncement;
+      });
+      return created(res, doc);
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid announcement data', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  router.put('/announcements/:id', staffAuth, requirePermission('promotion.announcement'), csrf.session, async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new AppError('Invalid announcement ID', 400, 'INVALID_ID');
+      const data = announcementUpdate.parse(req.body);
+      const { version, ...fields } = data;
+      if (!Object.keys(fields).length) throw new AppError('No announcement fields supplied', 400, 'VALIDATION_ERROR');
+      const updated = await withAuditedMutation(req, { action: 'announcement.update', entity: 'announcement', entityId: req.params.id, diff: { fields: Object.keys(fields) } }, async (session) => {
+        const current = await Announcement.findOne({ _id: req.params.id, __v: version }).session(session);
+        if (!current) {
+          const exists = await Announcement.exists({ _id: req.params.id }).session(session);
+          if (!exists) throw new AppError('Announcement not found', 404, 'NOT_FOUND');
+          throw new AppError('Announcement changed; reload before saving', 409, 'VERSION_CONFLICT');
+        }
+        if (fields.status === 'active') {
+          const previous = await Announcement.find({ _id: { $ne: current._id }, status: 'active' }).select('_id').session(session).lean();
+          if (previous.length) {
+            await Announcement.updateMany({ _id: { $in: previous.map(({ _id }) => _id) } }, {
+              $set: { status: 'inactive' }, $unset: { publishedAt: 1, publishedBy: 1 }, $inc: { __v: 1 },
+            }, { session });
+            for (const announcement of previous) await writeAuditEvent({ req, action: 'announcement.deactivate', entity: 'announcement', entityId: announcement._id, diff: { reason: 'exclusive homepage announcement' } }, session);
+          }
+          current.publishedAt = new Date();
+          current.publishedBy = req.staffRecord._id;
+        } else if (fields.status === 'inactive') {
+          current.publishedAt = undefined;
+          current.publishedBy = undefined;
+        }
+        if (fields.text !== undefined) current.text = escapeHtml(fields.text);
+        if (fields.backgroundColor !== undefined) current.backgroundColor = fields.backgroundColor;
+        if (fields.textColor !== undefined) current.textColor = fields.textColor;
+        if (fields.status !== undefined) current.status = fields.status;
+        current.__v += 1;
+        await current.save({ session });
+        return current;
+      });
+      return success(res, updated);
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid announcement data', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  return router;
+}
+
+module.exports = { createRouter, safeLink, escapeHtml };

@@ -1,0 +1,75 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import express from 'express';
+import cookieParser from 'cookie-parser';
+import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
+import request from 'supertest';
+import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
+import db from './helpers/db.js';
+const require = createRequire(import.meta.url);
+const env = { NODE_ENV: 'test', JWT_STAFF_SECRET: 'phase5-enquiry-staff-secret-'.repeat(2), CSRF_SECRET: 'phase5-enquiry-csrf-secret-'.repeat(2), REFRESH_TOKEN_SECRET: 'phase5-enquiry-hash-secret-'.repeat(2) };
+let app; let cookie; let csrfToken;
+
+beforeAll(async () => {
+  await db.setupDB();
+  require('../src/models/index.js');
+  const staff = await mongoose.model('Staff').create({ name: 'Enquiry Admin', email: 'enquiry-admin@test.local', passwordHash: 'synthetic-hash', isSuperAdmin: true, status: 'active' });
+  const session = await mongoose.model('Session').create({ subjectType: 'staff', subject: staff._id, refreshTokenHash: 'synthetic-refresh', tokenVersion: 0, expiresAt: new Date(Date.now() + 60_000) });
+  const token = jwt.sign({ sub: String(staff._id), sid: String(session._id), type: 'staff', ver: 0 }, env.JWT_STAFF_SECRET, { algorithm: 'HS256', issuer: 'blumaq-admin', audience: 'blumaq-admin', expiresIn: 60 });
+  const nonce = 'enquiry-csrf-nonce'; const binding = String(session._id);
+  const signature = crypto.createHmac('sha256', env.CSRF_SECRET).update(`${binding}.${nonce}`).digest('base64url');
+  csrfToken = `${binding}.${nonce}.${signature}`; cookie = `staff_token=${token}; csrf_token=${csrfToken}`;
+  const { createRouter, createPublicRouter } = require('../src/routes/phase5-enquiries.js');
+  const { errorHandler } = require('../src/middleware/errorHandler.js');
+  app = express(); app.use(express.json()); app.use(cookieParser()); app.use('/api/admin/enquiries', createRouter(env)); app.use('/api/enquiries', createPublicRouter(env)); app.use(errorHandler);
+}, 120_000);
+
+afterAll(async () => { await db.teardownDB(); });
+
+describe('Phase 5 enquiry admin APIs', () => {
+  it('lists general and product enquiries with bounded search and pagination', async () => {
+    const general = await mongoose.model('Enquiry').create({ name: 'Synthetic Customer', email: 'customer@test.local', message: 'Need a callback' });
+    await mongoose.model('ProductEnquiry').create({ product: new mongoose.Types.ObjectId(), productSnapshot: { sku: 'SYN-01', name: 'Synthetic Ring' }, name: 'Product Lead', message: 'Ring detail' });
+    expect((await request(app).get('/api/admin/enquiries/general')).status).toBe(401);
+    const listed = await request(app).get('/api/admin/enquiries/general?q=Synthetic&limit=5').set('Cookie', cookie);
+    expect(listed.status).toBe(200); expect(listed.body.data.map((row) => row._id)).toContain(String(general._id));
+    const product = await request(app).get('/api/admin/enquiries/product?q=SYN-01').set('Cookie', cookie);
+    expect(product.status).toBe(200); expect(product.body.data[0].productSnapshot.sku).toBe('SYN-01');
+  });
+
+  it('audits status transitions and rejects stale enquiry versions', async () => {
+    const enquiry = await mongoose.model('Enquiry').create({ name: 'Status Lead', message: 'Please call' });
+    const changed = await request(app).patch(`/api/admin/enquiries/general/${enquiry._id}/status`).set('Cookie', cookie).set('X-CSRF-Token', csrfToken).send({ status: 'resolved', version: enquiry.__v });
+    expect(changed.status).toBe(200); expect(changed.body.data.status).toBe('resolved'); expect(changed.body.data.resolvedAt).toBeTruthy();
+    const stale = await request(app).patch(`/api/admin/enquiries/general/${enquiry._id}/status`).set('Cookie', cookie).set('X-CSRF-Token', csrfToken).send({ status: 'in_progress', version: enquiry.__v });
+    expect(stale.status).toBe(409);
+    expect(await mongoose.model('AuditLog').countDocuments({ entity: 'general_enquiry', entityId: enquiry._id })).toBe(1);
+  });
+
+  it('requires CSRF and rejects malformed queries', async () => {
+    const lead = await mongoose.model('Enquiry').create({ name: 'CSRF Lead', message: 'Check' });
+    const missing = await request(app).patch(`/api/admin/enquiries/general/${lead._id}/status`).set('Cookie', cookie).send({ status: 'resolved', version: 0 });
+    expect(missing.status).toBe(403);
+    const malformed = await request(app).get('/api/admin/enquiries/general?unexpected=true').set('Cookie', cookie);
+    expect(malformed.status).toBe(400);
+  });
+
+  it('persists validated public enquiries as plain text and requires an available product', async () => {
+    const general = await request(app).post('/api/enquiries/general').send({ name: ' Public Lead ', phone: '9876543210', email: 'LEAD@EXAMPLE.TEST', location: 'Madurai', message: '<script>plain text</script>' });
+    expect(general.status, JSON.stringify(general.body)).toBe(201);
+    const stored = await mongoose.model('Enquiry').findById(general.body.data.id).lean();
+    expect(stored.name).toBe('Public Lead'); expect(stored.email).toBe('lead@example.test'); expect(stored.message).toBe('<script>plain text</script>'); expect(stored.ipHash).toHaveLength(64);
+    const invalid = await request(app).post('/api/enquiries/general').send({ name: 'x', phone: 'bad', email: 'invalid', location: 'Madurai' });
+    expect(invalid.status).toBe(400);
+
+    const category = await mongoose.model('Category').create({ name: 'Public Test Category', slug: 'public-test-category' });
+    const product = await mongoose.model('Product').create({ sku: 'PUBLIC-ENQUIRY-1', slug: 'public-enquiry-1', name: 'Public Enquiry Ring', category: category._id, pricePaise: 200000, status: 'published', isActive: true, verification: 'verified', priceVerification: 'verified' });
+    const productResponse = await request(app).post('/api/enquiries/product').send({ productCode: product.sku, name: 'Product Lead', phone: '9876543210', email: 'lead@example.test', location: 'Madurai', whatsappOptIn: true });
+    expect(productResponse.status).toBe(201);
+    const productEnquiry = await mongoose.model('ProductEnquiry').findById(productResponse.body.data.id).lean();
+    expect(productEnquiry.productSnapshot).toMatchObject({ sku: product.sku, name: product.name }); expect(productEnquiry.whatsappOptIn).toBe(true);
+    const unavailable = await request(app).post('/api/enquiries/product').send({ productCode: 'MISSING-1', name: 'Product Lead', phone: '9876543210', email: 'lead@example.test', location: 'Madurai' });
+    expect(unavailable.status).toBe(404);
+  });
+});
