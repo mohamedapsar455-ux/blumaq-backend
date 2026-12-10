@@ -5,15 +5,12 @@ const isTest = process.env.NODE_ENV === 'test';
 const isVercel = !!process.env.VERCEL;
 
 const logger = pino({
-  level: isTest ? 'silent' : isProduction ? 'info' : 'debug',
-  ...(isProduction || isVercel
-    ? {}
-    : {
-        transport: {
-          target: 'pino-pretty',
-          options: { colorize: true, translateTime: 'SYS:HH:MM:ss', ignore: 'pid,hostname' },
-        },
-      }),
+  level: isTest
+    ? 'silent'
+    : isProduction || isVercel
+      ? 'info'
+      : 'debug',
+
   redact: {
     paths: [
       'req.headers.authorization',
