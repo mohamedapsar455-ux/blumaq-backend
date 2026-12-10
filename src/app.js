@@ -11,7 +11,8 @@ const { mountRoutes } = require('./routes');
 
 function createApp(env) {
   const app = express();
-  const origins = [env.USER_SITE_URL, env.ADMIN_PANEL_URL];
+  app.set('trust proxy', 1);
+  const origins = [env.USER_SITE_URL, env.ADMIN_PANEL_URL].filter(Boolean);
 
   app.use(
     helmet({
@@ -60,11 +61,13 @@ function createApp(env) {
   });
 
   app.get('/api/health', (_req, res) => {
+    const mongoose = require('mongoose');
     res.json({
       success: true,
       data: {
         status: 'online',
         env: env.NODE_ENV,
+        db: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
         timestamp: new Date().toISOString(),
       },
     });

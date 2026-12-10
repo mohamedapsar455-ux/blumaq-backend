@@ -19,10 +19,12 @@ function createRouter(env) {
   const csrf = createCsrf(env);
   const staffAuth = requireStaff(env.JWT_STAFF_SECRET, { localAdminAuthBypass: env.LOCAL_ADMIN_AUTH_BYPASS === 'true' });
   const passwordChangeAuth = requireStaff(env.JWT_STAFF_SECRET, { allowMustChange: true, localAdminAuthBypass: env.LOCAL_ADMIN_AUTH_BYPASS === 'true' });
-  const accessCookie = { httpOnly: true, secure: env.NODE_ENV === 'production', sameSite: 'strict', path: '/api', maxAge: 10 * 60 * 1000 };
-  const refreshCookie = { httpOnly: true, secure: env.NODE_ENV === 'production', sameSite: 'strict', path: '/api/admin/auth', maxAge: 7 * 24 * 60 * 60 * 1000 };
-  const csrfContextCookie = { httpOnly: true, secure: env.NODE_ENV === 'production', sameSite: 'strict', path: '/api/admin', maxAge: 7 * 24 * 60 * 60 * 1000 };
-  const csrfTokenCookie = { httpOnly: false, secure: env.NODE_ENV === 'production', sameSite: 'strict', path: '/api', maxAge: 7 * 24 * 60 * 60 * 1000 };
+  const isProduction = env.NODE_ENV === 'production';
+  const sameSite = isProduction ? 'none' : 'lax';
+  const accessCookie = { httpOnly: true, secure: isProduction, sameSite, path: '/api', maxAge: 10 * 60 * 1000 };
+  const refreshCookie = { httpOnly: true, secure: isProduction, sameSite, path: '/api/admin/auth', maxAge: 7 * 24 * 60 * 60 * 1000 };
+  const csrfContextCookie = { httpOnly: true, secure: isProduction, sameSite, path: '/api/admin', maxAge: 7 * 24 * 60 * 60 * 1000 };
+  const csrfTokenCookie = { httpOnly: false, secure: isProduction, sameSite, path: '/api', maxAge: 7 * 24 * 60 * 60 * 1000 };
   const clearCookie = (res, name, options) => res.clearCookie(name, { path: options.path, httpOnly: options.httpOnly, secure: options.secure, sameSite: options.sameSite });
   const tokenHash = (token) => crypto.createHmac('sha256', env.REFRESH_TOKEN_SECRET).update(token).digest('hex');
   const audit = (action, req, staff, diff = {}, session, actorType = 'staff') => writeAuditEvent({

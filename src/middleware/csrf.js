@@ -2,7 +2,8 @@ const crypto = require('node:crypto');
 const { fail } = require('../utils/response');
 
 function createCsrf(env) {
-  const authCookie = { httpOnly: true, secure: env.NODE_ENV === 'production', sameSite: 'strict', path: '/api/admin', maxAge: 7 * 24 * 60 * 60 * 1000 };
+  const isProduction = env.NODE_ENV === 'production';
+  const authCookie = { httpOnly: true, secure: isProduction, sameSite: isProduction ? 'none' : 'lax', path: '/api/admin', maxAge: 7 * 24 * 60 * 60 * 1000 };
   const csrfCookie = { ...authCookie, httpOnly: false, path: '/api' };
   const sign = (binding, nonce) => {
     const value = `${binding}.${nonce}`;

@@ -8,9 +8,9 @@ const envSchema = z.object({
   MONGODB_DB_NAME: z.string().trim().min(1).optional(),
   JWT_STAFF_SECRET: z.string().min(32),
   JWT_CUSTOMER_SECRET: z.string().min(32),
-  REFRESH_TOKEN_SECRET: z.string().min(32),
+  REFRESH_TOKEN_SECRET: z.string().min(32).optional(),
   CSRF_SECRET: z.string().min(32),
-  CREDENTIAL_ENCRYPTION_KEY: z.string().min(32),
+  CREDENTIAL_ENCRYPTION_KEY: z.string().min(32).optional(),
   USER_SITE_URL: z.string().url().default('http://localhost:5173'),
   ADMIN_PANEL_URL: z.string().url().default('http://localhost:5174'),
   DEV_PREVIEW_DRAFTS: z.enum(['true', 'false']).default('false'),
@@ -34,7 +34,10 @@ function loadEnv() {
     console.error(`Environment validation failed:\n${formatted}`);
     process.exit(1);
   }
-  env = Object.freeze(result.data);
+  const data = result.data;
+  if (!data.REFRESH_TOKEN_SECRET) data.REFRESH_TOKEN_SECRET = data.JWT_STAFF_SECRET;
+  if (!data.CREDENTIAL_ENCRYPTION_KEY) data.CREDENTIAL_ENCRYPTION_KEY = data.JWT_STAFF_SECRET;
+  env = Object.freeze(data);
   return env;
 }
 

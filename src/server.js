@@ -16,7 +16,9 @@ async function start() {
   else app.listen(env.PORT, onListen);
 }
 
-start().catch((err) => {
-  logger.fatal({ err }, 'Failed to start server');
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  start().catch((err) => {
+    logger.fatal({ err }, 'Failed to start server');
+    process.exit(1);
+  });
+}
