@@ -16,13 +16,16 @@ const appEnv = {
 };
 
 describe('CORS origin allowlist', () => {
-  it('allows the production Admin-panel origin with credentials', async () => {
+  it.each([
+    'https://blumaquser.vercel.app',
+    'https://blumaq-admin.vercel.app',
+  ])('allows the first-party production origin %s with credentials', async (origin) => {
     const response = await request(createApp(appEnv))
       .get('/api/health')
-      .set('Origin', 'https://blumaq-admin.vercel.app');
+      .set('Origin', origin);
 
     expect(response.status).toBe(200);
-    expect(response.headers['access-control-allow-origin']).toBe('https://blumaq-admin.vercel.app');
+    expect(response.headers['access-control-allow-origin']).toBe(origin);
     expect(response.headers['access-control-allow-credentials']).toBe('true');
   });
 

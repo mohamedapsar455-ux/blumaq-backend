@@ -10,7 +10,7 @@ const { errorHandler } = require('./middleware/errorHandler');
 const { mountRoutes } = require('./routes');
 
 const firstPartyOrigins = [
-  'https://blumaq-user.vercel.app',
+  'https://blumaquser.vercel.app',
   'https://blumaq-admin.vercel.app',
 ];
 
