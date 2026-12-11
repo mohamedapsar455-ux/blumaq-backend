@@ -19,6 +19,7 @@ require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 const mongoose = require('mongoose');
 
 const MONGO_URI = process.env.MONGODB_URI;
+const MONGO_DB = process.env.MONGODB_DB_NAME;
 if (!MONGO_URI) { console.error('MONGODB_URI is required'); process.exit(1); }
 
 const DRY_RUN = process.argv.includes('--dry-run');
@@ -89,8 +90,8 @@ function productSlug(code) {
 
 async function main() {
   console.log(`Connecting to MongoDB...`);
-  await mongoose.connect(MONGO_URI);
-  console.log('Connected.');
+  await mongoose.connect(MONGO_URI, MONGO_DB ? { dbName: MONGO_DB } : undefined);
+  console.log(`Connected to ${mongoose.connection.name}.`);
 
   const Category = require('../src/models/Category');
   const Product = require('../src/models/Product');
@@ -245,9 +246,7 @@ async function main() {
     try {
       const existing = await Product.findOne({ $or: [{ sku }, { legacyId: p.c }] });
       if (existing) {
-        Object.assign(existing, productData);
-        existing.__v += 1;
-        await existing.save();
+        await Product.updateOne({ _id: existing._id }, { $set: productData });
         stats.updated++;
         stats.byCat[catSlug].updated++;
       } else {

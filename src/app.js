@@ -12,7 +12,23 @@ const { mountRoutes } = require('./routes');
 function createApp(env) {
   const app = express();
   app.set('trust proxy', 1);
-  const origins = [env.USER_SITE_URL, env.ADMIN_PANEL_URL].filter(Boolean);
+  const corsOrigins = (env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const origins = [...new Set([env.USER_SITE_URL, env.ADMIN_PANEL_URL, ...corsOrigins].filter(Boolean))];
+
+  function isAllowedOrigin(origin) {
+    if (!origin) return true;
+    if (origins.includes(origin)) return true;
+    for (const allowed of origins) {
+      try {
+        const a = new URL(allowed);
+        const o = new URL(origin);
+        if (a.protocol === o.protocol && o.hostname.endsWith(`.${a.hostname}`)) return true;
+        const vercelBase = a.hostname.replace(/^[^.]+/, '');
+        if (vercelBase.includes('.vercel.app') && o.hostname.endsWith(vercelBase)) return true;
+      } catch { /* skip malformed */ }
+    }
+    return false;
+  }
 
   app.use(
     helmet({
@@ -23,7 +39,8 @@ function createApp(env) {
 
   app.use((req, res, next) => {
     const origin = req.get('origin');
-    if (origin && !origins.includes(origin)) {
+    if (origin && !isAllowedOrigin(origin)) {
+      logger.warn({ origin, allowed: origins }, 'origin denied');
       return res.status(403).json({ success: false, error: { code: 'ORIGIN_DENIED', message: 'Request origin is not allowed' } });
     }
     next();
@@ -32,7 +49,7 @@ function createApp(env) {
   app.use(
     cors({
       origin(origin, cb) {
-        if (!origin || origins.includes(origin)) return cb(null, true);
+        if (isAllowedOrigin(origin)) return cb(null, true);
         cb(null, false);
       },
       credentials: true,

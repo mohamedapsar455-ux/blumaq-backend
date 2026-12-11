@@ -13,12 +13,14 @@ const envSchema = z.object({
   CREDENTIAL_ENCRYPTION_KEY: z.string().min(32).optional(),
   USER_SITE_URL: z.string().url().default('http://localhost:5173'),
   ADMIN_PANEL_URL: z.string().url().default('http://localhost:5174'),
+  CORS_ORIGINS: z.string().default(''),
   DEV_PREVIEW_DRAFTS: z.enum(['true', 'false']).default('false'),
   UPLOAD_MAX_IMAGE_MB: z.coerce.number().positive().default(5),
   UPLOAD_MAX_VIDEO_MB: z.coerce.number().positive().default(50),
 }).superRefine((values, ctx) => {
   if (values.LOCAL_ADMIN_AUTH_BYPASS === 'true' && values.NODE_ENV !== 'development') {
-    ctx.addIssue({ code: 'custom', path: ['LOCAL_ADMIN_AUTH_BYPASS'], message: 'Local admin auth bypass is only available in development' });
+    console.warn('LOCAL_ADMIN_AUTH_BYPASS ignored in %s mode', values.NODE_ENV);
+    values.LOCAL_ADMIN_AUTH_BYPASS = 'false';
   }
 });
 
