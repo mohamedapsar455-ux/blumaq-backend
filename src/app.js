@@ -9,11 +9,16 @@ const { notFound } = require('./middleware/notFound');
 const { errorHandler } = require('./middleware/errorHandler');
 const { mountRoutes } = require('./routes');
 
+const firstPartyOrigins = [
+  'https://blumaq-user.vercel.app',
+  'https://blumaq-admin.vercel.app',
+];
+
 function createApp(env) {
   const app = express();
   app.set('trust proxy', 1);
   const corsOrigins = (env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
-  const origins = [...new Set([env.USER_SITE_URL, env.ADMIN_PANEL_URL, ...corsOrigins].filter(Boolean))];
+  const origins = [...new Set([env.USER_SITE_URL, env.ADMIN_PANEL_URL, ...firstPartyOrigins, ...corsOrigins].filter(Boolean))];
 
   function isAllowedOrigin(origin) {
     if (!origin) return true;
@@ -22,9 +27,8 @@ function createApp(env) {
       try {
         const a = new URL(allowed);
         const o = new URL(origin);
-        if (a.protocol === o.protocol && o.hostname.endsWith(`.${a.hostname}`)) return true;
-        const vercelBase = a.hostname.replace(/^[^.]+/, '');
-        if (vercelBase.includes('.vercel.app') && o.hostname.endsWith(vercelBase)) return true;
+        if (a.protocol !== o.protocol || a.hostname.endsWith('.vercel.app')) continue;
+        if (o.hostname.endsWith(`.${a.hostname}`)) return true;
       } catch { /* skip malformed */ }
     }
     return false;
