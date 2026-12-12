@@ -7,6 +7,7 @@ const SECTION_KEYS = [
   'trending',
   'promo_duo',
   'posters',
+  'brand_video',
   'promise_band',
   'prices',
   'gifts',

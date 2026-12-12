@@ -38,6 +38,7 @@ beforeAll(async () => {
   app.use(express.json());
   app.use(cookieParser());
   app.use('/api/admin/content', createRouter(env));
+  app.use('/api/homepage', require('../src/routes/homepage.js').createRouter(env));
   app.use(errorHandler);
 }, 120_000);
 
@@ -100,5 +101,33 @@ describe('Phase 5 Banner and Announcement APIs', () => {
     const response = await request(app).post('/api/admin/content/banners').set('Cookie', staffCookie).send({ type: 'hero' });
     expect(response.status).toBe(403);
     expect(response.body.error.code).toBe('CSRF_INVALID');
+  });
+
+  it('publishes only an active public video and keeps its GridFS reference in sync', async () => {
+    const Asset = mongoose.model('Asset');
+    const [first, second, privateVideo] = await Asset.create(['first', 'second', 'private'].map((name) => ({
+      fileId: new mongoose.Types.ObjectId(), filename: `${name}.mp4`, mimeType: 'video/mp4',
+      assetType: 'video', size: 64, checksum: name, visibility: name === 'private' ? 'private' : 'public',
+    })));
+    const path = '/api/admin/content/brand-video';
+    const save = (video, version) => request(app).put(path).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken).send({ video, version });
+
+    expect((await request(app).get(path)).status).toBe(401);
+    const available = await request(app).get(path).set('Cookie', staffCookie);
+    expect(available.body.data.videos.map(({ _id }) => _id)).toEqual([String(first._id), String(second._id)]);
+    expect((await request(app).put(path).set('Cookie', staffCookie).send({ video: first._id, version: null })).status).toBe(403);
+    expect((await save(privateVideo._id, null)).status).toBe(400);
+
+    const created = await save(first._id, null);
+    expect(created.status, JSON.stringify(created.body)).toBe(200);
+    expect((await save(second._id, null)).status).toBe(409);
+    const saved = await save(second._id, created.body.data.version);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    const homepage = await request(app).get('/api/homepage');
+    expect(homepage.status, JSON.stringify(homepage.body)).toBe(200);
+    const section = homepage.body.data.sections.find(({ key }) => key === 'brand_video');
+    expect(section.videos[0].video._id).toBe(String(second._id));
+    expect((await Asset.findById(first._id)).usage).toHaveLength(0);
+    expect((await Asset.findById(second._id)).usage[0].docId.toString()).toBe(section._id);
   });
 });

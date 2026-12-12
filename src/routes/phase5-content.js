@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const { z } = require('zod');
 const Banner = require('../models/Banner');
 const Announcement = require('../models/Announcement');
+const HomepageSection = require('../models/HomepageSection');
 const Asset = require('../models/Asset');
 const { requireStaff, requirePermission } = require('../middleware/auth');
 const { createCsrf } = require('../middleware/csrf');
@@ -13,6 +14,8 @@ const { AppError } = require('../utils/AppError');
 const bannerTypes = ['hero', 'promo_duo', 'poster', 'education', 'listing', 'campaign'];
 const colors = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const objectId = z.string().refine((value) => mongoose.Types.ObjectId.isValid(value), 'Invalid asset ID');
+const brandVideoUpdate = z.object({ video: objectId, version: z.number().int().min(0).nullable() }).strict();
+const brandVideoFilter = { assetType: 'video', status: 'active', visibility: 'public', mimeType: { $in: ['video/mp4', 'video/webm'] } };
 const optionalText = (max) => z.string().trim().max(max).transform(escapeHtml).optional();
 const buttonSchema = z.object({ name: z.string().trim().max(80), link: z.string().trim().max(500) }).strict();
 const layoutSchema = z.object({
@@ -73,6 +76,46 @@ function createRouter(env) {
   const router = express.Router();
   const staffAuth = requireStaff(env.JWT_STAFF_SECRET, { localAdminAuthBypass: env.LOCAL_ADMIN_AUTH_BYPASS === 'true' });
   const csrf = createCsrf(env);
+
+  router.get('/brand-video', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
+    try {
+      const [section, videos] = await Promise.all([
+        HomepageSection.findOne({ key: 'brand_video' }).select('videos __v').lean(),
+        Asset.find(brandVideoFilter).select('filename originalFilename').sort({ filename: 1, _id: 1 }).lean(),
+      ]);
+      return success(res, { video: section?.videos?.[0]?.video || null, version: section?.__v ?? null, videos });
+    } catch (error) { next(error); }
+  });
+
+  router.put('/brand-video', staffAuth, requirePermission('banner.update'), csrf.session, async (req, res, next) => {
+    try {
+      const { video, version } = brandVideoUpdate.parse(req.body);
+      const section = await withAuditedMutation(req, { action: 'banner.update', entity: 'homepage_section', diff: { fields: ['videos'] } }, async (session) => {
+        const asset = await Asset.findOne({ _id: video, ...brandVideoFilter }).select('_id').session(session);
+        if (!asset) throw new AppError('Select an active public MP4 or WebM video', 400, 'INVALID_ASSET');
+        const current = await HomepageSection.findOne({ key: 'brand_video' }).session(session);
+        if ((current?.__v ?? null) !== version) throw new AppError('Video banner changed; reload before saving', 409, 'VERSION_CONFLICT');
+        const previousVideo = current?.videos[0]?.video;
+        const videos = [{ video: asset._id }];
+        const updated = current
+          ? await HomepageSection.findOneAndUpdate({ _id: current._id, __v: version },
+            { $set: { videos }, $inc: { __v: 1 } }, { session, new: true, runValidators: true })
+          : (await HomepageSection.create([{ key: 'brand_video', videos }], { session }))[0];
+        if (!updated) throw new AppError('Video banner changed; reload before saving', 409, 'VERSION_CONFLICT');
+        const usage = { model: 'HomepageSection', docId: updated._id, field: 'videos.video' };
+        if (previousVideo && !previousVideo.equals(asset._id)) {
+          await Asset.updateOne({ _id: previousVideo }, { $pull: { usage } }, { session });
+        }
+        await Asset.updateOne({ _id: asset._id }, { $addToSet: { usage } }, { session });
+        return updated;
+      });
+      return success(res, { video: section.videos[0].video, version: section.__v });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid video banner data', 400, 'VALIDATION_ERROR');
+      if (error.code === 11000) return fail(res, 'Video banner changed; reload before saving', 409, 'VERSION_CONFLICT');
+      next(error);
+    }
+  });
 
   router.get('/banners', staffAuth, requirePermission('banner.view'), async (req, res, next) => {
     try {
