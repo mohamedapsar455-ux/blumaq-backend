@@ -130,4 +130,31 @@ describe('Phase 5 Banner and Announcement APIs', () => {
     expect((await Asset.findById(first._id)).usage).toHaveLength(0);
     expect((await Asset.findById(second._id)).usage[0].docId.toString()).toBe(section._id);
   });
+
+  it('saves editable review links, FAQ entries and reels for the public homepage', async () => {
+    const path = '/api/admin/content/customer-sections';
+    const Asset = mongoose.model('Asset');
+    const video = await Asset.create({ fileId: new mongoose.Types.ObjectId(), filename: 'customer-fixture.mp4',
+      mimeType: 'video/mp4', assetType: 'video', size: 64, checksum: 'customer-fixture' });
+    const payload = {
+      reviewsUrl: 'https://example.test/reviews', writeReviewUrl: 'https://example.test/write',
+      instagramUrl: 'https://example.test/social', faq: [{ question: 'Fixture question?', answer: 'Fixture answer.' }],
+      videos: [{ video: String(video._id), caption: 'Fixture reel' }], version: null,
+    };
+    const save = (data) => request(app).put(path).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken).send(data);
+    expect((await request(app).get(path)).status).toBe(401);
+    expect((await request(app).get(path).set('Cookie', staffCookie)).body.data.faq).toHaveLength(7);
+    expect((await save({ ...payload, reviewsUrl: 'javascript:alert(1)' })).status).toBe(400);
+    const saved = await save(payload);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect((await save(payload)).status).toBe(409);
+    const homepage = await request(app).get('/api/homepage');
+    expect(homepage.status).toBe(200);
+    const section = homepage.body.data.sections.find(({ key }) => key === 'customer_content');
+    expect(section.rule.reviewsUrl).toBe(payload.reviewsUrl);
+    expect(section.items).toEqual(payload.faq);
+    expect(section.videos[0]).toMatchObject({ video: { _id: String(video._id) }, caption: 'Fixture reel' });
+    const updated = await save({ ...payload, version: saved.body.data.version, faq: [{ question: 'Edited?', answer: 'Edited.' }] });
+    expect(updated.status, JSON.stringify(updated.body)).toBe(200);
+  });
 });
