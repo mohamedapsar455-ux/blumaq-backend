@@ -69,6 +69,13 @@ describe('Phase 5 enquiry admin APIs', () => {
     expect(productResponse.status).toBe(201);
     const productEnquiry = await mongoose.model('ProductEnquiry').findById(productResponse.body.data.id).lean();
     expect(productEnquiry.productSnapshot).toMatchObject({ sku: product.sku, name: product.name }); expect(productEnquiry.whatsappOptIn).toBe(true);
+    const sample = await require('sharp')({ create: { width: 10, height: 10, channels: 3, background: 'white' } }).jpeg().toBuffer();
+    const details = { productCode: product.sku, name: 'Sample Lead', phone: '9876543210', email: 'lead@example.test', location: 'Madurai' };
+    await request(app).post('/api/enquiries/product').send({ ...details, sample: 'YWJj' }).expect(400);
+    const uploaded = await request(app).post('/api/enquiries/product').send({ ...details, sample: sample.toString('base64') }).expect(201);
+    const path = '/api/admin/enquiries/product/' + uploaded.body.data.id + '/sample';
+    await request(app).get(path).expect(401);
+    await request(app).get(path).set('Cookie', cookie).expect(200).expect('Content-Type', /image\/webp/);
     const unavailable = await request(app).post('/api/enquiries/product').send({ productCode: 'MISSING-1', name: 'Product Lead', phone: '9876543210', email: 'lead@example.test', location: 'Madurai' });
     expect(unavailable.status).toBe(404);
   });

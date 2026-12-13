@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const productEnquirySchema = new mongoose.Schema(
   {
     product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
+    sampleFile: mongoose.Schema.Types.ObjectId,
     productSnapshot: { sku: String, name: String },
     name: { type: String, required: true, trim: true },
     mobile: { type: String, trim: true },
