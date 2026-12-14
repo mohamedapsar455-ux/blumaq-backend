@@ -73,6 +73,7 @@ function createRouter(env) {
           .sort({ displayOrder: 1 })
           .lean(),
         MetalRate.aggregate([
+          { $match: { effectiveFrom: { $lte: new Date() } } },
           { $sort: { metal: 1, karat: 1, effectiveFrom: -1 } },
           { $group: { _id: { metal: '$metal', karat: '$karat' }, rate: { $first: '$$ROOT' } } },
           { $replaceRoot: { newRoot: '$rate' } },

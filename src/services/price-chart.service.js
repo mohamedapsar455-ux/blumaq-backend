@@ -33,7 +33,27 @@ function calculatePriceChartRows(configuredRows, ratePerG) {
   const gstPaise = Number(gstExact);
   const grandTotalPaise = subtotalPaise + gstPaise;
   if (!Number.isSafeInteger(grandTotalPaise)) throw new AppError('Price chart total exceeds the supported amount', 422, 'PRICE_CHART_TOTAL_TOO_LARGE');
-  return { rows, subtotalPaise, gstPercent, gstPaise, grandTotalPaise };
+  return { rows, subtotalPaise, gstPercent, gstPaise, grandTotalPaise, complete: true, fixedTotal: false };
 }
 
-module.exports = { goldValuePaise, calculatePriceChartRows };
+function fallbackPriceChart(product, karat, ratePerG, rateEffectiveFrom) {
+  const weightG = product.goldWeightG == null ? null : product.goldWeightG.toString();
+  const goldValue = weightG && Number(weightG) > 0 ? goldValuePaise(ratePerG, weightG) : null;
+  const storedAmount = (value) => Number.isSafeInteger(value) ? value : null;
+  const rows = [
+    { component: `${karat} KT`, kind: 'gold', ratePerG: Number(ratePerG), weightG: weightG == null ? null : Number(weightG), valuePaise: goldValue },
+    { component: 'Diamond', kind: 'charge', ratePerG: null, weightG: product.diamondWeightCt == null ? null : Number(product.diamondWeightCt.toString()), valuePaise: storedAmount(product.diamondPricePaise) },
+    { component: 'VA Charges', kind: 'charge', ratePerG: null, weightG: null, valuePaise: storedAmount(product.vaChargesPaise) },
+    { component: 'HUID Hallmark Charges', kind: 'charge', ratePerG: null, weightG: null, valuePaise: storedAmount(product.huidChargesPaise) },
+    { component: 'Certification Charges', kind: 'charge', ratePerG: null, weightG: null, valuePaise: storedAmount(product.certificationChargesPaise) },
+    { component: 'Discount', kind: 'discount', ratePerG: null, weightG: null, valuePaise: storedAmount(product.discountPaise) },
+  ];
+  return {
+    karat, currency: 'INR', ratePerG, rateEffectiveFrom, rows,
+    subtotalPaise: storedAmount(product.subtotalPaise), gstPercent: 3,
+    gstPaise: storedAmount(product.taxPaise), grandTotalPaise: storedAmount(product.pricePaise),
+    complete: false, fixedTotal: true,
+  };
+}
+
+module.exports = { goldValuePaise, calculatePriceChartRows, fallbackPriceChart };

@@ -13,7 +13,7 @@ const { AppError } = require('../utils/AppError');
 const Brand = require('../models/Brand');
 const Asset = require('../models/Asset');
 const MetalRate = require('../models/MetalRate');
-const { calculatePriceChartRows } = require('../services/price-chart.service');
+const { calculatePriceChartRows, fallbackPriceChart } = require('../services/price-chart.service');
 const { randomBytes } = require('node:crypto');
 
 const decimalInput = z.string().regex(/^\d+(\.\d{1,6})?$/, 'Use a plain decimal string with up to six fractional places');
@@ -94,13 +94,17 @@ function safeHtml(value = '') {
 async function buildPriceChartQuote(product, karat) {
   const configuredRows = product.priceChart || [];
   const goldRows = configuredRows.filter((row) => row.kind === 'gold');
-  if (!configuredRows.length || !goldRows.length) throw new AppError('A gold row must be configured for this product in Admin', 409, 'PRICE_CHART_NOT_CONFIGURED');
   const rateRecord = await MetalRate.findOne({
     metal: 'gold', karat, effectiveFrom: { $lte: new Date() },
   }).sort({ effectiveFrom: -1, _id: -1 }).select('ratePerG effectiveFrom').lean();
   if (!rateRecord) throw new AppError(`No current ${karat} KT gold rate is configured`, 409, 'GOLD_RATE_UNAVAILABLE');
   const rate = rateRecord.ratePerG.toString();
-  const calculated = calculatePriceChartRows(configuredRows, rate);
+  if (!configuredRows.length) return fallbackPriceChart(product, karat, rate, rateRecord.effectiveFrom);
+  const effectiveRows = goldRows.length || !product.goldWeightG
+    ? configuredRows
+    : [{ component: 'Gold', kind: 'gold', weightG: product.goldWeightG }, ...configuredRows];
+  if (!effectiveRows.some((row) => row.kind === 'gold')) return fallbackPriceChart(product, karat, rate, rateRecord.effectiveFrom);
+  const calculated = calculatePriceChartRows(effectiveRows, rate);
   return { karat, currency: 'INR', ratePerG: rate, rateEffectiveFrom: rateRecord.effectiveFrom, ...calculated };
 }
 
@@ -322,7 +326,7 @@ function createRouter(env) {
       const product = await Product.findOne({
         $or: [{ slug: req.params.slugOrCode.toLowerCase() }, { sku: req.params.slugOrCode.toUpperCase() }],
         ...await activeProductFilter(env),
-      }).select('goldWeightG priceChart taxPercent').lean();
+      }).select('goldWeightG goldPricePaise diamondWeightCt diamondPricePaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart').lean();
       if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
       return success(res, await buildPriceChartQuote(product, input.data.karat));
     } catch (error) { next(error); }
@@ -540,7 +544,9 @@ function createRouter(env) {
           let approvedPrice = doc.priceOverridePaise ?? doc.pricePaise;
           if (doc.priceChart?.length) {
             if (![18, 22].includes(doc.goldKarat)) throw new AppError('Set the product Gold Karat to 18 or 22 before approving its chart', 409, 'PRICE_CHART_KARAT_REQUIRED');
+            if (!doc.priceChart.some((row) => row.kind === 'gold') && !doc.goldWeightG) throw new AppError('Enter the product gold weight or add a gold row before approving its chart', 409, 'PRICE_CHART_WEIGHT_REQUIRED');
             const quote = await buildPriceChartQuote(doc, doc.goldKarat);
+            if (!quote.complete) throw new AppError('Complete the product gold row before approving its chart', 409, 'PRICE_CHART_NOT_CONFIGURED');
             approvedPrice = quote.grandTotalPaise;
           }
           if (!Number.isInteger(approvedPrice) || approvedPrice <= 0) throw new AppError('A positive manual price must be present before price verification', 409, 'PRICE_UNAVAILABLE');
