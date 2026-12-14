@@ -13,6 +13,8 @@ const envSchema = z.object({
   CREDENTIAL_ENCRYPTION_KEY: z.string().min(32).optional(),
   USER_SITE_URL: z.string().url().default('http://localhost:5173'),
   ADMIN_PANEL_URL: z.string().url().default('http://localhost:5174'),
+  GOOGLE_PLACES_API_KEY: z.string().trim().optional(),
+  GOOGLE_PLACE_ID: z.string().trim().optional(),
   CORS_ORIGINS: z.string().default(''),
   DEV_PREVIEW_DRAFTS: z.enum(['true', 'false']).default('false'),
   UPLOAD_MAX_IMAGE_MB: z.coerce.number().positive().default(5),

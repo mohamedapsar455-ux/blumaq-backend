@@ -6,10 +6,33 @@ const Announcement = require('../models/Announcement');
 const Category = require('../models/Category');
 const Product = require('../models/Product');
 const MetalRate = require('../models/MetalRate');
-const { success } = require('../utils/response');
+const { success, fail } = require('../utils/response');
 
 function createRouter(env) {
   const router = express.Router();
+
+  router.get('/reviews', async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!env.GOOGLE_PLACES_API_KEY || !env.GOOGLE_PLACE_ID) return success(res, []);
+    try {
+      const url = 'https://places.googleapis.com/v1/places/' + encodeURIComponent(env.GOOGLE_PLACE_ID);
+      const response = await fetch(url, {
+        headers: { 'X-Goog-Api-Key': env.GOOGLE_PLACES_API_KEY, 'X-Goog-FieldMask': 'reviews' },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw new Error('Review provider unavailable');
+      const { reviews = [] } = await response.json();
+      const feedback = reviews.map(({ authorAttribution, rating, originalText, text }) => ({
+        author: authorAttribution?.displayName,
+        profile: authorAttribution?.uri?.startsWith('https://') ? authorAttribution.uri : undefined,
+        rating,
+        feedback: originalText?.text || text?.text,
+      })).filter(r => r.author && r.feedback && Number.isInteger(r.rating) && r.rating >= 1 && r.rating <= 5);
+      return success(res, feedback);
+    } catch {
+      return fail(res, 'Reviews are temporarily unavailable', 503, 'REVIEWS_UNAVAILABLE');
+    }
+  });
 
   router.get('/', async (_req, res, next) => {
     try {
