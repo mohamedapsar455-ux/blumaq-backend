@@ -236,6 +236,38 @@ describe('Public Product API', () => {
     }
   });
 
+  it('calculates per-product gold rows, discount, GST and total from the selected live karat rate', async () => {
+    const products = mongoose.model('Product').collection;
+    const rates = mongoose.model('MetalRate');
+    const filter = { sku: 'BD-R01' };
+    const before = await products.findOne(filter);
+    const now = new Date(Date.now() - 1000);
+    const insertedRates = await rates.create([
+      { metal: 'gold', karat: 18, ratePerG: mongoose.Types.Decimal128.fromString('10000'), effectiveFrom: now },
+      { metal: 'gold', karat: 22, ratePerG: mongoose.Types.Decimal128.fromString('12000'), effectiveFrom: now },
+    ]);
+    try {
+      await products.updateOne(filter, { $set: { priceChart: [
+        { component: 'Gold', kind: 'gold', weightG: mongoose.Types.Decimal128.fromString('1.25') },
+        { component: 'Diamond', kind: 'charge', valuePaise: 100000 },
+        { component: 'Discount', kind: 'discount', valuePaise: 5000 },
+      ] } });
+      const [quote18, quote22] = await Promise.all([
+        req('/api/products/BD-R01/price-chart', { query: { karat: '18' } }),
+        req('/api/products/BD-R01/price-chart', { query: { karat: '22' } }),
+      ]);
+      expect(quote18.status).toBe(200);
+      expect(quote18.json.data).toMatchObject({ subtotalPaise: 1345000, gstPercent: 3, gstPaise: 40350, grandTotalPaise: 1385350 });
+      expect(quote18.json.data.rows[0]).toMatchObject({ ratePerG: 10000, weightG: 1.25, valuePaise: 1250000 });
+      expect(quote22.status).toBe(200);
+      expect(quote22.json.data).toMatchObject({ subtotalPaise: 1595000, gstPercent: 3, gstPaise: 47850, grandTotalPaise: 1642850 });
+      expect(quote22.json.data.rows[0]).toMatchObject({ ratePerG: 12000, weightG: 1.25, valuePaise: 1500000 });
+    } finally {
+      await products.replaceOne(filter, before);
+      await rates.deleteMany({ _id: { $in: insertedRates.map(({ _id }) => _id) } });
+    }
+  });
+
   it('returns 404 for nonexistent product', async () => {
     const r = await req('/api/products/nonexistent');
     expect(r.status).toBe(404);

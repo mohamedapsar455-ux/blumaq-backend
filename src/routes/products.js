@@ -12,6 +12,8 @@ const { success, created, paginated, fail } = require('../utils/response');
 const { AppError } = require('../utils/AppError');
 const Brand = require('../models/Brand');
 const Asset = require('../models/Asset');
+const MetalRate = require('../models/MetalRate');
+const { calculatePriceChartRows } = require('../services/price-chart.service');
 const { randomBytes } = require('node:crypto');
 
 const decimalInput = z.string().regex(/^\d+(\.\d{1,6})?$/, 'Use a plain decimal string with up to six fractional places');
@@ -27,6 +29,15 @@ const productBody = z.object({
   diamondPricePaise: z.number().int().min(0).optional(), diamondPcs: z.number().int().min(0).max(100000).optional(),
   clarity: z.string().max(40).optional(), color: z.string().max(40).optional(), metalPurity: z.string().max(40).optional(),
   vaCharges: z.object({ type: z.enum(['flat','percent']), value: z.number().nonnegative().max(100000000) }).strict().optional(),
+  priceChart: z.array(z.object({
+    component: z.string().trim().min(1).max(100),
+    kind: z.enum(['gold', 'charge', 'discount']),
+    weightG: z.string().max(40).regex(/^\d+(\.\d{1,6})?$/).optional(),
+    valuePaise: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  }).strict()).max(20).superRefine((rows, ctx) => rows.forEach((row, index) => {
+    if (row.kind === 'gold' && (!row.weightG || Number(row.weightG) <= 0)) ctx.addIssue({ code: 'custom', path: [index, 'weightG'], message: 'Gold row needs a positive weight' });
+    if (row.kind !== 'gold' && !Number.isSafeInteger(row.valuePaise)) ctx.addIssue({ code: 'custom', path: [index, 'valuePaise'], message: 'Charge and discount rows need a value' });
+  })).optional(),
   huidChargesPaise: z.number().int().min(0).optional(), certificationChargesPaise: z.number().int().min(0).optional(), netWeightG: decimalInput.optional(),
   taxPercent: z.number().min(0).max(100).optional(), discount: z.object({ type: z.enum(['flat','percentage']), value: z.number().nonnegative() }).strict().optional(),
   minOrderQty: z.number().int().min(1).max(100000).optional(), shippingCostPaise: z.number().int().min(0).optional(), shippingMultiplyQty: z.boolean().optional(),
@@ -78,6 +89,19 @@ function safeHtml(value = '') {
       const key = name.toLowerCase();
       return allowed.has(key) ? `<${tag.trim().startsWith('</') ? '/' : ''}${key}>` : '';
     });
+}
+
+async function buildPriceChartQuote(product, karat) {
+  const configuredRows = product.priceChart || [];
+  const goldRows = configuredRows.filter((row) => row.kind === 'gold');
+  if (!configuredRows.length || !goldRows.length) throw new AppError('A gold row must be configured for this product in Admin', 409, 'PRICE_CHART_NOT_CONFIGURED');
+  const rateRecord = await MetalRate.findOne({
+    metal: 'gold', karat, effectiveFrom: { $lte: new Date() },
+  }).sort({ effectiveFrom: -1, _id: -1 }).select('ratePerG effectiveFrom').lean();
+  if (!rateRecord) throw new AppError(`No current ${karat} KT gold rate is configured`, 409, 'GOLD_RATE_UNAVAILABLE');
+  const rate = rateRecord.ratePerG.toString();
+  const calculated = calculatePriceChartRows(configuredRows, rate);
+  return { karat, currency: 'INR', ratePerG: rate, rateEffectiveFrom: rateRecord.effectiveFrom, ...calculated };
 }
 
 function safePublicProduct(product) {
@@ -284,8 +308,24 @@ function createRouter(env) {
       }
       if (product.vaCharges?.type === 'percent') detail.vaPercent = product.vaCharges.value;
       if (product.discount?.type === 'percentage') detail.discountPercent = product.discount.value;
+      if (product.priceChart?.length) detail.priceChart = product.priceChart.map((row) => ({
+        ...row, weightG: row.weightG?.toString(),
+      }));
       return success(res, detail);
     } catch (err) { next(err); }
+  });
+
+  router.get('/:slugOrCode/price-chart', async (req, res, next) => {
+    try {
+      const input = z.object({ karat: z.coerce.number().int().refine((value) => [18, 22].includes(value)) }).safeParse(req.query);
+      if (!input.success) return fail(res, 'Choose 18 KT or 22 KT', 400, 'INVALID_KARAT');
+      const product = await Product.findOne({
+        $or: [{ slug: req.params.slugOrCode.toLowerCase() }, { sku: req.params.slugOrCode.toUpperCase() }],
+        ...await activeProductFilter(env),
+      }).select('goldWeightG priceChart taxPercent').lean();
+      if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
+      return success(res, await buildPriceChartQuote(product, input.data.karat));
+    } catch (error) { next(error); }
   });
 
   // ---- Admin: list and detail ----
@@ -497,7 +537,12 @@ function createRouter(env) {
         if (!doc) return null;
         if (doc.__v !== body.version) throw new AppError('Product changed since it was loaded; reload and retry', 409, 'VERSION_CONFLICT');
         if (body.kind === 'price' && body.verified) {
-          const approvedPrice = doc.priceOverridePaise ?? doc.pricePaise;
+          let approvedPrice = doc.priceOverridePaise ?? doc.pricePaise;
+          if (doc.priceChart?.length) {
+            if (![18, 22].includes(doc.goldKarat)) throw new AppError('Set the product Gold Karat to 18 or 22 before approving its chart', 409, 'PRICE_CHART_KARAT_REQUIRED');
+            const quote = await buildPriceChartQuote(doc, doc.goldKarat);
+            approvedPrice = quote.grandTotalPaise;
+          }
           if (!Number.isInteger(approvedPrice) || approvedPrice <= 0) throw new AppError('A positive manual price must be present before price verification', 409, 'PRICE_UNAVAILABLE');
           doc.pricePaise = approvedPrice;
         }

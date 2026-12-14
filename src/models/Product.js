@@ -23,6 +23,16 @@ const extraChargeSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const priceChartRowSchema = new mongoose.Schema(
+  {
+    component: { type: String, required: true, trim: true, maxlength: 100 },
+    kind: { type: String, enum: ['gold', 'charge', 'discount'], required: true },
+    weightG: mongoose.Schema.Types.Decimal128,
+    valuePaise: { type: Number, min: 0 },
+  },
+  { _id: false },
+);
+
 const TAGS = ['Bestseller', 'New', 'Bridal', 'Signature', 'Gift', 'For Him'];
 const METAL_COLOURS = ['yellow', 'rose', 'white'];
 const KARATS = [14, 18, 22, 24];
@@ -67,6 +77,7 @@ const productSchema = new mongoose.Schema(
     certificationChargesPaise: Number,
     netWeightG: mongoose.Schema.Types.Decimal128,
     extraCharges: [extraChargeSchema],
+    priceChart: { type: [priceChartRowSchema], default: [] },
 
     taxPercent: { type: Number, default: 3 },
     discount: {
