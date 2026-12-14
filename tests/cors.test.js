@@ -18,6 +18,7 @@ const appEnv = {
 describe('CORS origin allowlist', () => {
   it.each([
     'https://blumaquser.vercel.app',
+    'https://blumaq-usersite.vercel.app',
     'https://blumaq-admin.vercel.app',
   ])('allows the first-party production origin %s with credentials', async (origin) => {
     const response = await request(createApp(appEnv))
@@ -51,4 +52,11 @@ describe('CORS origin allowlist', () => {
     expect(response.status).toBe(200);
     expect(response.headers['access-control-allow-origin']).toBe(previewOrigin);
   });
+});
+
+it('requires an authenticated session for remote staff reads', async () => {
+  const app = createApp(appEnv);
+  await request(app).get('/api/admin/auth/me').expect(401);
+  await request(app).get('/api/categories/admin/list').expect(401);
+  await request(app).put('/api/admin/content/images').send({}).expect(401);
 });

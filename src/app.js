@@ -11,6 +11,7 @@ const { mountRoutes } = require('./routes');
 
 const firstPartyOrigins = [
   'https://blumaquser.vercel.app',
+  'https://blumaq-usersite.vercel.app',
   'https://blumaq-admin.vercel.app',
 ];
 
