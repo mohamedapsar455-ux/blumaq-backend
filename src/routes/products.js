@@ -275,7 +275,16 @@ function createRouter(env) {
         .lean();
 
       if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
-      return success(res, safePublicProduct(product));
+      const detail = safePublicProduct(product);
+      // Expose recorded amounts only. Never derive components from the override price.
+      for (const field of ['goldRatePerG', 'diamondRatePerCt', 'huidChargesPaise',
+        'certificationChargesPaise', 'taxPercent', 'vaChargesPaise', 'subtotalPaise',
+        'discountPaise', 'taxPaise']) {
+        if (product[field] != null) detail[field] = product[field];
+      }
+      if (product.vaCharges?.type === 'percent') detail.vaPercent = product.vaCharges.value;
+      if (product.discount?.type === 'percentage') detail.discountPercent = product.discount.value;
+      return success(res, detail);
     } catch (err) { next(err); }
   });
 

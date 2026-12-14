@@ -218,6 +218,24 @@ describe('Public Product API', () => {
     expect(r.json.data.images).toBeInstanceOf(Array);
   });
 
+  it('publishes only stored charge amounts and percentage rates on product detail', async () => {
+    const products = mongoose.model('Product').collection;
+    const filter = { sku: 'BD-R01' };
+    const before = await products.findOne(filter);
+    try {
+      await products.updateOne(filter, { $set: {
+        huidChargesPaise: 0, certificationChargesPaise: 12345,
+        vaCharges: { type: 'percent', value: 7 }, discount: { type: 'percentage', value: 2 },
+      } });
+      const { json } = await req('/api/products/bd-r01');
+      expect(json.data).toMatchObject({ huidChargesPaise: 0, certificationChargesPaise: 12345,
+        vaPercent: 7, discountPercent: 2, pricePaise: before.pricePaise });
+      expect(json.data).not.toHaveProperty('priceOverridePaise');
+    } finally {
+      await products.replaceOne(filter, before);
+    }
+  });
+
   it('returns 404 for nonexistent product', async () => {
     const r = await req('/api/products/nonexistent');
     expect(r.status).toBe(404);
