@@ -24,9 +24,10 @@ const defaults = {
 const slots = ["banner","rings","wedding","gold","solitaire","pattern","gallery1","gallery2","gallery3","gallery4","gallery5","gallery6"];
 
 function storyData(section) {
+  const media = section?.media;
   return {
     text: { ...defaults, ...section?.rule },
-    images: Object.fromEntries(slots.map(key => [key, section?.media?.[key] || null])),
+    images: Object.fromEntries(slots.map(key => [key, (media instanceof Map ? media.get(key) : media?.[key]) || null])),
     version: section ? section.__v ?? 0 : null,
   };
 }

@@ -231,6 +231,8 @@ it('publishes versioned Our Story copy and public images with protected writes',
   const published = (await read()).body.data;
   expect(published.text.welcome).toBe('Edited welcome');
   expect(published.images.rings._id).toBe(data.images.rings);
+  const editable = (await request(app).get(endpoint).set('Cookie', staffCookie).expect(200)).body.data;
+  expect(editable.images.rings).toBe(data.images.rings);
   expect((await Asset.findById(image._id)).usage).toHaveLength(1);
   data.images.rings = null;
   await put({ ...data, version: response.body.data.version }).expect(200);
