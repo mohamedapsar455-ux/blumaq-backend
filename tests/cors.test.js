@@ -53,3 +53,10 @@ describe('CORS origin allowlist', () => {
     expect(response.headers['access-control-allow-origin']).toBe(previewOrigin);
   });
 });
+
+it('requires an authenticated session for remote staff reads', async () => {
+  const app = createApp(appEnv);
+  await request(app).get('/api/admin/auth/me').expect(401);
+  await request(app).get('/api/categories/admin/list').expect(401);
+  await request(app).put('/api/admin/content/images').send({}).expect(401);
+});

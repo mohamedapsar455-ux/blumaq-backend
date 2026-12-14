@@ -8,7 +8,8 @@ let handler;
 
 module.exports = async (req, res) => {
   if (!handler) {
-    const env = loadEnv();
+    // The serverless entry point is never the loopback-only development server.
+    const env = { ...loadEnv(), LOCAL_ADMIN_AUTH_BYPASS: 'false' };
     await connectDB(env.MONGODB_URI, env.MONGODB_DB_NAME);
     handler = createApp(env);
   }
