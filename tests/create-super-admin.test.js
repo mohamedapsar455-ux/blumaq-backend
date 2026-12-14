@@ -33,7 +33,10 @@ const app = createApp({
 let replicaSet;
 
 beforeAll(async () => {
-  replicaSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  replicaSet = await MongoMemoryReplSet.create({
+    replSet: { count: 1 },
+    instanceOpts: [{ launchTimeout: 120000 }],
+  });
   await createSuperAdmin({
     mongoUri: replicaSet.getUri(),
     dbName: databaseName,
