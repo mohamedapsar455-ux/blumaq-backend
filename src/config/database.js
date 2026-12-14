@@ -1,33 +1,56 @@
 const mongoose = require('mongoose');
 const { logger } = require('../utils/logger');
 
-let isConnected = false;
+const connectionOptions = {
+  maxPoolSize: 5,
+  minPoolSize: 0,
+  maxConnecting: 2,
+  maxIdleTimeMS: 60000,
+  serverSelectionTimeoutMS: 10000,
+  waitQueueTimeoutMS: 10000,
+};
 
-async function connectDB(uri, dbName) {
-  if (isConnected) return;
+let connectionPromise = null;
+
+mongoose.connection.on('connected', () => {
+  logger.info('MongoDB connected');
+});
+
+mongoose.connection.on('error', (error) => {
+  logger.error({
+    errorName: error?.name,
+    errorCode: error?.code,
+  }, 'MongoDB connection error');
+});
+
+mongoose.connection.on('disconnected', () => {
+  logger.warn('MongoDB disconnected');
+});
+
+function connectDB(uri, dbName) {
+  if (connectionPromise) return connectionPromise;
+  if (mongoose.connection.readyState === 1) return Promise.resolve(mongoose.connection);
 
   mongoose.set('strictQuery', true);
 
-  mongoose.connection.on('connected', () => {
-    isConnected = true;
-    logger.info('MongoDB connected');
-  });
+  connectionPromise = Promise.resolve()
+    .then(() => mongoose.connect(uri, { dbName, ...connectionOptions }))
+    .then(() => mongoose.connection)
+    .catch((error) => {
+      connectionPromise = null;
+      throw error;
+    });
 
-  mongoose.connection.on('error', (err) => {
-    logger.error({ err }, 'MongoDB connection error');
-  });
-
-  mongoose.connection.on('disconnected', () => {
-    isConnected = false;
-    logger.warn('MongoDB disconnected');
-  });
-
-  await mongoose.connect(uri, { dbName });
+  return connectionPromise;
 }
 
 async function disconnectDB() {
-  if (!isConnected) return;
-  await mongoose.disconnect();
+  if (mongoose.connection.readyState === 0 && !connectionPromise) return;
+  try {
+    await mongoose.disconnect();
+  } finally {
+    connectionPromise = null;
+  }
 }
 
 function getConnection() {

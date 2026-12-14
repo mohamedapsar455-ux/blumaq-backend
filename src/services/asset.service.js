@@ -12,8 +12,17 @@ const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const VIDEO_MIMES = ['video/mp4', 'video/webm'];
 const ALLOWED_MIMES = [...IMAGE_MIMES, ...VIDEO_MIMES, 'image/x-icon'];
 
+let bucket;
+let bucketDatabase;
+
 function getBucket() {
-  return new GridFSBucket(mongoose.connection.db, { bucketName: BUCKET_NAME });
+  const database = mongoose.connection.db;
+  if (!database) throw new AppError('Database connection is unavailable', 503, 'DATABASE_UNAVAILABLE');
+  if (bucketDatabase !== database) {
+    bucket = new GridFSBucket(database, { bucketName: BUCKET_NAME });
+    bucketDatabase = database;
+  }
+  return bucket;
 }
 
 function computeChecksum(buffer) {
