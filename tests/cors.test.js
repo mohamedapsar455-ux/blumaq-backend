@@ -18,6 +18,7 @@ const appEnv = {
 describe('CORS origin allowlist', () => {
   it.each([
     'https://blumaquser.vercel.app',
+    'https://blumaq-usersite.vercel.app',
     'https://blumaq-admin.vercel.app',
   ])('allows the first-party production origin %s with credentials', async (origin) => {
     const response = await request(createApp(appEnv))

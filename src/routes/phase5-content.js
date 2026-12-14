@@ -83,11 +83,67 @@ async function syncBannerAssetUsage(previous, next, bannerId, session) {
   for (const id of newIds) if (!oldIds.has(id)) await Asset.updateOne({ _id: id }, { $addToSet: { usage: { model: 'Banner', docId: bannerId, field: 'image' } } }, { session });
 }
 
+const slots = {
+  promo_strip: ['bridal', 'jhumkas', 'logo', 'reelIcon'],
+  stories: ['bridal'],
+  promo_duo: ['bridal', 'everyday', 'shopFallback', 'custom', 'shop'],
+  posters: ['bridal', 'everyday', 'temple', 'signature', 'hands', 'gift', 'pendants', 'categoryNew', 'categorySignature'],
+  promise_band: ['gem'],
+  store_block: ['store', 'contact'],
+  know_4cs: ['card1', 'card2', 'card3', 'card4'],
+  brand_video: ['cover'],
+};
+
+function registerImages(router, staffAuth, csrf) {
+  router.get('/images', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
+    try {
+      const docs = await HomepageSection.find({ key: { $in: Object.keys(slots) } }).select('key media items __v').lean();
+      return success(res, Object.entries(slots).map(([key, fields]) => {
+        const doc = docs.find(item => item.key === key);
+        return { key, version: doc ? doc.__v ?? 0 : null, fields: fields.map((field, i) => ({
+          field, image: doc?.media?.[field] || (key === 'know_4cs' ? doc?.items?.[i]?.image : null),
+        })) };
+      }));
+    } catch (error) { next(error); }
+  });
+
+  router.put('/images', staffAuth, requirePermission('banner.update'), csrf.session, async (req, res, next) => {
+    try {
+      const { key, field, image, version } = z.object({
+        key: z.enum(Object.keys(slots)), field: z.string(), image: objectId, version: z.number().int().nonnegative().nullable(),
+      }).strict().parse(req.body);
+      if (!slots[key].includes(field)) return fail(res, 'Unknown image slot', 400, 'INVALID_SLOT');
+      const path = 'media.' + field;
+      const doc = await withAuditedMutation(req, { action: 'banner.update', entity: 'homepage_section', diff: { fields: [path] } }, async session => {
+        await validateBannerAssets({ image }, session);
+        const current = await HomepageSection.findOne({ key }).session(session);
+        if ((current ? current.__v ?? 0 : null) !== version) throw new AppError('Reload section images', 409, 'VERSION_CONFLICT');
+        const section = current || new HomepageSection({ key });
+        if (!section.media) section.media = {};
+        const previous = section.media.get(field);
+        section.media.set(field, image);
+        if (current) section.increment();
+        await section.save({ session });
+        const ref = { model: 'HomepageSection', docId: section._id, field: path };
+        if (previous) await Asset.updateOne({ _id: previous }, { $pull: { usage: ref } }, { session });
+        await Asset.updateOne({ _id: image }, { $addToSet: { usage: ref } }, { session });
+        return section;
+      });
+      return success(res, { version: doc.__v, image });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid image data', 400, 'VALIDATION_ERROR');
+      if (error.code === 11000 || error.name === 'VersionError') return fail(res, 'Reload section images', 409, 'VERSION_CONFLICT');
+      next(error);
+    }
+  });
+}
+
 function createRouter(env) {
   const router = express.Router();
   const staffAuth = requireStaff(env.JWT_STAFF_SECRET, { localAdminAuthBypass: env.LOCAL_ADMIN_AUTH_BYPASS === 'true' });
   const csrf = createCsrf(env);
 
+  registerImages(router, staffAuth, csrf);
   router.get('/customer-sections', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
     try {
       const [section, reels, videoAssets, posterAssets] = await Promise.all([
@@ -237,7 +293,7 @@ function createRouter(env) {
       const updated = await withAuditedMutation(req, { action: 'banner.update', entity: 'banner', entityId: existing._id, diff: { fields: Object.keys(data) } }, async (session) => {
         const current = await Banner.findOne({ _id: req.params.id, __v: version }).session(session);
         if (!current) throw new AppError('Banner changed; reload before saving', 409, 'VERSION_CONFLICT');
-        await validateBannerAssets(merged, session);
+        await validateBannerAssets(data, session);
         const previous = current.toObject();
         current.set(data.layout ? { ...data, layout: merged.layout } : data);
         current.__v += 1;

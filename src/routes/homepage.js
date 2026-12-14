@@ -1,5 +1,5 @@
 const express = require('express');
-const { publicProductFilter, applyPublicCategoryStats } = require('../services/catalogue.service');
+const { activeProductFilter, applyPublicCategoryStats } = require('../services/catalogue.service');
 const HomepageSection = require('../models/HomepageSection');
 const Banner = require('../models/Banner');
 const Announcement = require('../models/Announcement');
@@ -10,11 +10,10 @@ const { success } = require('../utils/response');
 
 function createRouter(env) {
   const router = express.Router();
-  const visibleProducts = publicProductFilter(env);
 
   router.get('/', async (_req, res, next) => {
     try {
-      const [sections, banners, announcement, categories, rates] = await Promise.all([
+      const [sections, banners, announcement, categories, rates, visibleProducts] = await Promise.all([
         HomepageSection.find({ enabled: true })
           .populate('videos.video', 'filename mimeType variants size')
           .populate('videos.poster', 'filename mimeType variants')
@@ -39,6 +38,7 @@ function createRouter(env) {
           { $replaceRoot: { newRoot: '$rate' } },
           { $sort: { metal: 1, karat: -1 } },
         ]),
+        activeProductFilter(env),
       ]);
 
       await applyPublicCategoryStats(categories, env);

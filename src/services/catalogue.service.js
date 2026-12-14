@@ -3,8 +3,13 @@ const { canPreviewDrafts } = require('../config/environment');
 
 function publicProductFilter(env) {
   return canPreviewDrafts(env)
-    ? { archivedAt: null }
+    ? { archivedAt: null, isActive: { $ne: false } }
     : { status: 'published', isActive: true, archivedAt: null, verification: 'verified', priceVerification: 'verified', pricePaise: { $gt: 0 } };
+}
+
+async function activeProductFilter(env) {
+  const ids = await require('../models/Category').distinct('_id', { status: 'active', archivedAt: null });
+  return { ...publicProductFilter(env), category: { $in: ids } };
 }
 
 async function applyPublicCategoryStats(categories, env) {
@@ -24,4 +29,4 @@ async function applyPublicCategoryStats(categories, env) {
   }
 }
 
-module.exports = { publicProductFilter, applyPublicCategoryStats };
+module.exports = { activeProductFilter, publicProductFilter, applyPublicCategoryStats };

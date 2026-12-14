@@ -1,5 +1,5 @@
 const express = require('express');
-const { publicProductFilter } = require('../services/catalogue.service');
+const { activeProductFilter, publicProductFilter } = require('../services/catalogue.service');
 const mongoose = require('mongoose');
 const { z } = require('zod');
 const Product = require('../models/Product');
@@ -128,7 +128,7 @@ function createRouter(env) {
   router.get('/', validate(listSchema), async (req, res, next) => {
     try {
       const { page, limit, cat, tag, metal, price, sort, q } = req.validated.query;
-      const filter = { ...visibleProducts };
+      const filter = cat.length ? { ...visibleProducts } : await activeProductFilter(env);
 
       if (cat.length) {
         const categories = await Category.find({ slug: { $in: cat }, status: 'active', archivedAt: null }).select('_id').lean();
@@ -240,7 +240,7 @@ function createRouter(env) {
         key, [{ $match: { pricePaise: range } }, { $count: 'count' }],
       ]));
       const [facets] = await Product.aggregate([
-        { $match: visibleProducts },
+        { $match: await activeProductFilter(env) },
         { $facet: {
           ...priceFacets,
           metal: [{ $group: { _id: '$metalLabel', count: { $sum: 1 } } }],
@@ -265,7 +265,7 @@ function createRouter(env) {
       const key = req.params.slugOrCode;
       const filter = {
         $or: [{ slug: key.toLowerCase() }, { sku: key.toUpperCase() }],
-        ...visibleProducts,
+        ...await activeProductFilter(env),
       };
 
       const product = await Product.findOne(filter)

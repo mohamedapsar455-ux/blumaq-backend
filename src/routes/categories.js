@@ -182,7 +182,7 @@ function createRouter(env) {
       const filter = { archivedAt: null };
       if (q) filter.$or = [{ name: { $regex: safeRegex(q), $options: 'i' } }, { slug: { $regex: safeRegex(q), $options: 'i' } }];
       const [docs, total] = await Promise.all([
-        Category.find(filter).select('name slug thumbImage showOnHome displayOrder status __v')
+        Category.find(filter).select('name slug thumbImage homeImage bannerImage lifestyleImage showOnHome displayOrder status __v')
           .populate('thumbImage', 'filename mimeType variants').sort({ displayOrder: 1, name: 1, _id: 1 })
           .skip((page - 1) * limit).limit(limit).lean(),
         Category.countDocuments(filter),
@@ -198,7 +198,7 @@ function createRouter(env) {
     try {
       if (!mongoose.Types.ObjectId.isValid(req.params.id)) return fail(res, 'Invalid category ID', 400, 'INVALID_ID');
       const doc = await Category.findOne({ _id: req.params.id, archivedAt: null })
-        .select('name slug thumbImage showOnHome displayOrder status __v')
+        .select('name slug thumbImage homeImage bannerImage lifestyleImage showOnHome displayOrder status __v')
         .populate('thumbImage', 'filename mimeType variants width height').lean();
       if (!doc) return fail(res, 'Category not found', 404, 'NOT_FOUND');
       return success(res, doc);
@@ -237,24 +237,43 @@ function createRouter(env) {
   const updateSchema = z.object({
     body: z.object({
       name: z.string().transform(cleanName).pipe(z.string().min(1).max(100)).optional(),
+      status: z.enum(['active', 'inactive']).optional(),
+      homeImage: z.string().regex(/^[a-f0-9]{24}$/i).optional(),
+      bannerImage: z.string().regex(/^[a-f0-9]{24}$/i).optional(),
+      lifestyleImage: z.string().regex(/^[a-f0-9]{24}$/i).optional(),
       showOnHome: z.boolean().optional(),
       displayOrder: z.number().int().min(0).max(100000).optional(),
       version: z.number().int().min(0),
-    }).strict().refine(({ name, showOnHome, displayOrder }) => name !== undefined || showOnHome !== undefined || displayOrder !== undefined, 'At least one category field is required'),
+    }).strict().refine((body) => Object.keys(body).length > 1, 'At least one category field is required'),
     query: z.object({}).strict(), params: z.object({ id: z.string() }).strict(),
   }).strict();
   router.put('/:id', ...write('category.update'), validate(updateSchema), async (req, res, next) => {
     try {
       if (!mongoose.Types.ObjectId.isValid(req.params.id)) return fail(res, 'Invalid category ID', 400, 'INVALID_ID');
-      const { name, showOnHome, displayOrder, version } = req.validated.body;
-      const fields = Object.keys({ name, showOnHome, displayOrder }).filter((key) => ({ name, showOnHome, displayOrder })[key] !== undefined);
+      const { version, ...updates } = req.validated.body;
+      const { name, showOnHome } = updates;
+      const fields = Object.keys(updates);
+      const imageFields = fields.filter(field => ['homeImage', 'bannerImage', 'lifestyleImage'].includes(field));
       const action = showOnHome !== undefined && fields.length === 1 ? 'category.home_visibility.update' : 'category.update';
       if (name !== undefined && await isDuplicateName(name, req.params.id)) return fail(res, 'A category with this name already exists', 409, 'CATEGORY_NAME_CONFLICT');
-      const updates = Object.fromEntries(fields.map((key) => [key, ({ name, showOnHome, displayOrder })[key]]));
-      const doc = await withAuditedMutation(req, { action, entity: 'category', diff: { fields } }, (session) => Category.findOneAndUpdate(
-        { _id: req.params.id, archivedAt: null, __v: version }, { $set: updates, $inc: { __v: 1 } },
-        { returnDocument: 'after', runValidators: true, session },
-      ));
+      const doc = await withAuditedMutation(req, { action, entity: 'category', diff: { fields } }, async session => {
+        const match = { _id: req.params.id, archivedAt: null, __v: version };
+        const prior = imageFields.length ? await Category.findOne(match).session(session).lean() : null;
+        for (const field of imageFields) {
+          const valid = await Asset.exists({
+            _id: updates[field], assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\//,
+          }).session(session);
+          if (!valid) throw new AppError('Invalid category image', 400, 'INVALID_ASSET');
+        }
+        const updated = await Category.findOneAndUpdate(match, { $set: updates, $inc: { __v: 1 } },
+          { returnDocument: 'after', runValidators: true, session });
+        if (updated) for (const field of imageFields) {
+          const usage = { model: 'Category', docId: updated._id, field };
+          if (prior?.[field]) await Asset.updateOne({ _id: prior[field] }, { $pull: { usage } }, { session });
+          await Asset.updateOne({ _id: updates[field] }, { $addToSet: { usage } }, { session });
+        }
+        return updated;
+      });
       if (!doc) {
         const exists = await Category.exists({ _id: req.params.id, archivedAt: null });
         return fail(res, exists ? 'Category changed; refresh and try again' : 'Category not found', exists ? 409 : 404, exists ? 'VERSION_CONFLICT' : 'NOT_FOUND');

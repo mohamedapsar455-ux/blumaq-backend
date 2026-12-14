@@ -39,6 +39,8 @@ beforeAll(async () => {
   app.use(cookieParser());
   app.use('/api/admin/content', createRouter(env));
   app.use('/api/homepage', require('../src/routes/homepage.js').createRouter(env));
+  app.use('/api/products', require('../src/routes/products.js').createRouter(env));
+  app.use('/api/categories', require('../src/routes/categories.js').createRouter(env));
   app.use(errorHandler);
 }, 120_000);
 
@@ -157,4 +159,52 @@ describe('Phase 5 Banner and Announcement APIs', () => {
     const updated = await save({ ...payload, version: saved.body.data.version, faq: [{ question: 'Edited?', answer: 'Edited.' }] });
     expect(updated.status, JSON.stringify(updated.body)).toBe(200);
   });
+});
+
+it('updates a storefront image with CSRF, public asset checks and revision control', async () => {
+  const Asset = mongoose.model('Asset');
+  const image = await Asset.create({ fileId: new mongoose.Types.ObjectId(), filename: 'tile.webp',
+    mimeType: 'image/webp', assetType: 'banner', size: 64, checksum: 'slot-test', visibility: 'public' });
+  const path = '/api/admin/content/images';
+  const payload = { key: 'posters', field: 'gift', image: String(image._id), version: null };
+  const save = body => request(app).put(path).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken).send(body);
+  expect((await request(app).put(path).set('Cookie', staffCookie).send(payload)).status).toBe(403);
+  expect((await save({ ...payload, field: 'bad' })).status).toBe(400);
+  expect((await save(payload)).status).toBe(200);
+  expect((await save(payload)).status).toBe(409);
+  expect((await save({ ...payload, version: 0 })).body.data.version).toBe(1);
+  const home = await request(app).get('/api/homepage');
+  expect(home.body.data.sections.find(row => row.key === 'posters').media.gift).toBe(String(image._id));
+});
+
+it('keeps home visibility independent from enabling a category and hides inactive products', async () => {
+  const category = await mongoose.model('Category').create({ name: 'Test category', slug: 'test-cat' });
+  const product = await mongoose.model('Product').create({
+    name: 'Fixture', sku: 'FIX-1', slug: 'fix-1', category: category._id, status: 'published',
+    verification: 'verified', priceVerification: 'verified', pricePaise: 10000, isActive: true, tags: ['New'],
+  });
+  const detail = () => request(app).get('/api/products/fix-1');
+  const path = '/api/categories/' + category._id;
+  const save = body => request(app).put(path).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken).send(body);
+  const visible = async () => (await request(app).get('/api/categories')).body.data.some(row => row.slug === 'test-cat');
+  expect((await save({ showOnHome: false, version: 0 })).status).toBe(200);
+  expect(await visible()).toBe(true);
+  expect((await save({ status: 'inactive', version: 1 })).status).toBe(200);
+  expect(await visible()).toBe(false);
+  expect((await detail()).status).toBe(404);
+  expect((await request(app).get('/api/products')).body.data).toEqual([]);
+  expect((await save({ status: 'active', version: 2 })).body.data.showOnHome).toBe(false);
+  expect(await visible()).toBe(true);
+  expect((await detail()).status).toBe(200);
+  const toggle = (isActive, version) => request(app).post('/api/products/' + product._id + '/status')
+    .set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken).send({ isActive, version });
+  expect((await toggle(false, 0)).status).toBe(200);
+  expect((await detail()).status).toBe(404);
+  expect((await toggle(true, 1)).status).toBe(200);
+  const asset = await mongoose.model('Asset').create({ fileId: new mongoose.Types.ObjectId(), filename: 'home.webp',
+    mimeType: 'image/webp', assetType: 'banner', size: 64, checksum: 'tile-test', visibility: 'public' });
+  expect((await save({ homeImage: String(asset._id), version: 3 })).status).toBe(200);
+  const categories = await request(app).get('/api/categories');
+  expect(categories.body.data.find(row => row.slug === 'test-cat').homeImage._id).toBe(String(asset._id));
+  expect((await detail()).status).toBe(200);
 });

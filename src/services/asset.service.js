@@ -105,7 +105,7 @@ async function prepareCategoryImage(buffer, { maxBytes = 5 * 1024 * 1024 } = {})
 // General media uploads use the same decoded-image and GridFS variant pipeline as
 // category logos, without imposing the category-specific square constraint.
 async function prepareMediaImage(buffer, { assetType, originalFilename, uploadedBy, visibility = 'public', maxBytes = 10 * 1024 * 1024 } = {}) {
-  const allowedTypes = ['product_image', 'product_thumbnail', 'banner', 'collection', 'lifestyle', 'promo', 'blog', 'seo', 'decorative', 'other'];
+  const allowedTypes = ['product_image', 'product_thumbnail', 'video_thumbnail', 'banner', 'collection', 'lifestyle', 'promo', 'blog', 'seo', 'decorative', 'other'];
   if (!allowedTypes.includes(assetType)) throw new AppError('Unsupported image asset type', 400, 'INVALID_ASSET_TYPE');
   if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > maxBytes) {
     throw new AppError('Image must be between 1 byte and 10 MB', 413, 'IMAGE_SIZE');
