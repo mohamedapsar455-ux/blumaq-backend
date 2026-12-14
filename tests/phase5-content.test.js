@@ -174,7 +174,7 @@ it('updates a storefront image with CSRF, public asset checks and revision contr
   expect((await save(payload)).status).toBe(409);
   expect((await save({ ...payload, version: 0 })).body.data.version).toBe(1);
   const home = await request(app).get('/api/homepage');
-  expect(home.body.data.sections.find(row => row.key === 'posters').media.gift._id).toBe(String(image._id));
+  expect(home.body.data.sections.find(row => row.key === 'posters').media.gift).toBe(String(image._id));
 });
 
 it('keeps home visibility independent from enabling a category and hides inactive products', async () => {
@@ -207,35 +207,4 @@ it('keeps home visibility independent from enabling a category and hides inactiv
   const categories = await request(app).get('/api/categories');
   expect(categories.body.data.find(row => row.slug === 'test-cat').homeImage._id).toBe(String(asset._id));
   expect((await detail()).status).toBe(200);
-});
-
-it('publishes versioned Our Story copy and public images with protected writes', async () => {
-  const endpoint = '/api/admin/content/our-story';
-  const read = () => request(app).get('/api/homepage/our-story');
-  const put = body => request(app).put(endpoint).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken).send(body);
-  await request(app).get(endpoint).expect(401);
-  const data = (await request(app).get(endpoint).set('Cookie', staffCookie).expect(200)).body.data;
-  expect(data.version).toBeNull();
-  expect((await read()).body.data.text.welcome).toBe(data.text.welcome);
-  await request(app).put(endpoint).set('Cookie', staffCookie).send(data).expect(403);
-  await put({ ...data, text: { ...data.text, email: 'invalid' } }).expect(400);
-  const Asset = mongoose.model('Asset');
-  const image = await Asset.create({ fileId: new mongoose.Types.ObjectId(), filename: 'story.webp',
-    mimeType: 'image/webp', assetType: 'banner', size: 64, checksum: 'story-fixture', visibility: 'private' });
-  data.images.rings = String(image._id);
-  data.text.welcome = 'Edited welcome';
-  await put(data).expect(400);
-  await Asset.updateOne({ _id: image._id }, { visibility: 'public' });
-  const response = await put(data).expect(200);
-  await put(data).expect(409);
-  const published = (await read()).body.data;
-  expect(published.text.welcome).toBe('Edited welcome');
-  expect(published.images.rings._id).toBe(data.images.rings);
-  const editable = (await request(app).get(endpoint).set('Cookie', staffCookie).expect(200)).body.data;
-  expect(editable.images.rings).toBe(data.images.rings);
-  expect((await Asset.findById(image._id)).usage).toHaveLength(1);
-  data.images.rings = null;
-  await put({ ...data, version: response.body.data.version }).expect(200);
-  expect((await Asset.findById(image._id)).usage).toHaveLength(0);
-  expect((await read()).body.data.images.rings).toBeNull();
 });

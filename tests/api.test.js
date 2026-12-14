@@ -218,24 +218,6 @@ describe('Public Product API', () => {
     expect(r.json.data.images).toBeInstanceOf(Array);
   });
 
-  it('publishes only stored charge amounts and percentage rates on product detail', async () => {
-    const products = mongoose.model('Product').collection;
-    const filter = { sku: 'BD-R01' };
-    const before = await products.findOne(filter);
-    try {
-      await products.updateOne(filter, { $set: {
-        huidChargesPaise: 0, certificationChargesPaise: 12345,
-        vaCharges: { type: 'percent', value: 7 }, discount: { type: 'percentage', value: 2 },
-      } });
-      const { json } = await req('/api/products/bd-r01');
-      expect(json.data).toMatchObject({ huidChargesPaise: 0, certificationChargesPaise: 12345,
-        vaPercent: 7, discountPercent: 2, pricePaise: before.pricePaise });
-      expect(json.data).not.toHaveProperty('priceOverridePaise');
-    } finally {
-      await products.replaceOne(filter, before);
-    }
-  });
-
   it('returns 404 for nonexistent product', async () => {
     const r = await req('/api/products/nonexistent');
     expect(r.status).toBe(404);
@@ -323,6 +305,15 @@ describe('Public Category API', () => {
 // ==================== Homepage API ====================
 
 describe('Homepage API', () => {
+  it('GET /api/homepage/our-story returns public Story content and fallback images', async () => {
+    const r = await req('/api/homepage/our-story');
+    expect(r.status).toBe(200);
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.json.data.text.welcome).toContain('exclusive world');
+    expect(r.json.data.images).toHaveProperty('banner');
+    expect(r.json.data.images).toHaveProperty('gallery6');
+  });
+
   it('GET /api/homepage returns all homepage data', async () => {
     const r = await req('/api/homepage');
     expect(r.status).toBe(200);

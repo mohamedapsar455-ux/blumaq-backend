@@ -186,7 +186,7 @@ function createRouter(env) {
           Product.countDocuments(filter),
         ]);
         const found = await Product.find({ ...filter, _id: { $in: rows.map(({ _id }) => _id) } })
-          .select(fields).populate('thumbnail', 'filename mimeType variants checksum').lean();
+          .select(fields).populate('thumbnail', 'filename mimeType variants').lean();
         const byId = new Map(found.map((product) => [String(product._id), product]));
         return paginated(res, { docs: rows.map(({ _id }) => safePublicProduct(byId.get(String(_id)))).filter(Boolean), total, page, limit });
       }
@@ -214,7 +214,7 @@ function createRouter(env) {
         }
 
         const found = await Product.find({ ...filter, _id: { $in: ids } }).select(fields)
-          .populate('thumbnail', 'filename mimeType variants checksum').lean();
+          .populate('thumbnail', 'filename mimeType variants').lean();
         const byId = new Map(found.map((product) => [String(product._id), product]));
         return paginated(res, { docs: ids.map((id) => safePublicProduct(byId.get(String(id)))).filter(Boolean), total, page, limit });
       }
@@ -222,7 +222,7 @@ function createRouter(env) {
       const [docs, total] = await Promise.all([
         Product.find(filter)
           .select(fields)
-          .populate('thumbnail', 'filename mimeType variants checksum')
+          .populate('thumbnail', 'filename mimeType variants')
           .sort(sortOrder)
           .skip((page - 1) * limit)
           .limit(limit)
@@ -270,21 +270,12 @@ function createRouter(env) {
 
       const product = await Product.findOne(filter)
         .populate('category', 'name slug lifestyleImage reelVideo')
-        .populate('images.asset', 'filename mimeType variants checksum width height')
-        .populate('thumbnail', 'filename mimeType variants checksum')
+        .populate('images.asset', 'filename mimeType variants width height')
+        .populate('thumbnail', 'filename mimeType variants')
         .lean();
 
       if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
-      const detail = safePublicProduct(product);
-      // Expose recorded amounts only. Never derive components from the override price.
-      for (const field of ['goldRatePerG', 'diamondRatePerCt', 'huidChargesPaise',
-        'certificationChargesPaise', 'taxPercent', 'vaChargesPaise', 'subtotalPaise',
-        'discountPaise', 'taxPaise']) {
-        if (product[field] != null) detail[field] = product[field];
-      }
-      if (product.vaCharges?.type === 'percent') detail.vaPercent = product.vaCharges.value;
-      if (product.discount?.type === 'percentage') detail.discountPercent = product.discount.value;
-      return success(res, detail);
+      return success(res, safePublicProduct(product));
     } catch (err) { next(err); }
   });
 

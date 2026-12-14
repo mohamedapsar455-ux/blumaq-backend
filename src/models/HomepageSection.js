@@ -9,7 +9,6 @@ const SECTION_KEYS = [
   'posters',
   'brand_video',
   'customer_content',
-  'our_story',
   'promise_band',
   'prices',
   'gifts',
@@ -19,6 +18,7 @@ const SECTION_KEYS = [
   'reels',
   'store_block',
   'seo_block',
+  'our_story',
 ];
 
 const homepageSectionSchema = new mongoose.Schema(

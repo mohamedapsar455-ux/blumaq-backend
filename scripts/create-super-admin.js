@@ -7,28 +7,25 @@
  */
 
 const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
+
 const mongoose = require('mongoose');
 const bcrypt = require('bcrypt');
-const { z } = require('zod');
 
-const seedConfig = z.object({
-  mongoUri: z.string().min(1),
-  dbName: z.string().trim().min(1).optional(),
-  email: z.string().trim().email().max(200).transform((email) => email.toLowerCase()),
-  password: z.string().min(12)
-    .refine((value) => Buffer.byteLength(value, 'utf8') <= 72, 'Password must be at most 72 UTF-8 bytes')
-    .refine((value) => /[a-z]/.test(value), 'Password must include a lowercase letter')
-    .refine((value) => /[A-Z]/.test(value), 'Password must include an uppercase letter')
-    .refine((value) => /\d/.test(value), 'Password must include a number'),
-}).strict();
+const MONGO_URI = process.env.MONGODB_URI;
+const EMAIL = process.env.SUPER_ADMIN_EMAIL;
+const PASSWORD = process.env.SUPER_ADMIN_PASSWORD;
 
-async function createSuperAdmin(input) {
-  const config = seedConfig.parse(input);
-  await mongoose.connect(config.mongoUri, config.dbName ? { dbName: config.dbName } : undefined);
+if (!MONGO_URI) { console.error('MONGODB_URI is required in .env'); process.exit(1); }
+if (!EMAIL) { console.error('SUPER_ADMIN_EMAIL is required in .env'); process.exit(1); }
+if (!PASSWORD) { console.error('SUPER_ADMIN_PASSWORD is required in .env'); process.exit(1); }
+
+async function main() {
+  await mongoose.connect(MONGO_URI);
   const Staff = require('../src/models/Staff');
 
-  const passwordHash = await bcrypt.hash(config.password, 12);
-  const existing = await Staff.findOne({ email: config.email });
+  const passwordHash = await bcrypt.hash(PASSWORD, 12);
+  const existing = await Staff.findOne({ email: EMAIL.toLowerCase().trim() });
 
   if (existing) {
     existing.passwordHash = passwordHash;
@@ -36,43 +33,20 @@ async function createSuperAdmin(input) {
     existing.status = 'active';
     existing.mustChangePassword = false;
     await existing.save();
-    return { created: false };
+    console.log(`Super-admin updated: ${EMAIL}`);
   } else {
     await Staff.create({
       name: 'Super Admin',
-      email: config.email,
+      email: EMAIL.toLowerCase().trim(),
       passwordHash,
       isSuperAdmin: true,
       status: 'active',
       mustChangePassword: false,
     });
-    return { created: true };
+    console.log(`Super-admin created: ${EMAIL}`);
   }
+
+  await mongoose.disconnect();
 }
 
-async function main() {
-  require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
-  try {
-    const result = await createSuperAdmin({
-      mongoUri: process.env.MONGODB_URI,
-      dbName: process.env.MONGODB_DB_NAME || undefined,
-      email: process.env.SUPER_ADMIN_EMAIL,
-      password: process.env.SUPER_ADMIN_PASSWORD,
-    });
-    console.log(result.created ? 'Super-admin created.' : 'Super-admin updated.');
-  } catch (error) {
-    if (error.name === 'ZodError') {
-      const issues = error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ');
-      console.error(`Invalid super-admin configuration: ${issues}`);
-    } else {
-      console.error('Super-admin bootstrap failed:', error.name, error.code || 'unknown');
-    }
-    process.exitCode = 1;
-  } finally {
-    if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
-  }
-}
-
-if (require.main === module) main();
-
-module.exports = { createSuperAdmin };
+main().catch((err) => { console.error(err); process.exit(1); });
