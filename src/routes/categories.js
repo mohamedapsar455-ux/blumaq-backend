@@ -135,11 +135,12 @@ function createRouter(env) {
     try {
       const docs = await Category.find({ status: 'active', archivedAt: null })
         .select('name slug thumbImage bannerImage homeImage lifestyleImage reelVideo homeTileSize displayOrder showOnHome stats featuredProducts')
-        .populate({ path: 'featuredProducts', match: visibleProducts, select: 'name slug thumbnail' })
-        .populate('thumbImage', 'filename mimeType variants')
-        .populate('bannerImage', 'filename mimeType variants')
-        .populate('homeImage', 'filename mimeType variants')
-        .populate('lifestyleImage', 'filename mimeType variants')
+        .populate({ path: 'featuredProducts', match: visibleProducts, select: 'name slug thumbnail',
+          populate: { path: 'thumbnail', select: 'filename checksum' } })
+        .populate('thumbImage', 'filename mimeType variants checksum')
+        .populate('bannerImage', 'filename mimeType variants checksum')
+        .populate('homeImage', 'filename mimeType variants checksum')
+        .populate('lifestyleImage', 'filename mimeType variants checksum')
         .sort({ displayOrder: 1, name: 1, _id: 1 })
         .lean();
       await applyPublicCategoryStats(docs, env);
@@ -152,8 +153,8 @@ function createRouter(env) {
     try {
       const category = await Category.findOne({ slug: req.params.slug, status: 'active', archivedAt: null })
         .select('-featuredProducts')
-        .populate('bannerImage', 'filename mimeType variants')
-        .populate('lifestyleImage', 'filename mimeType variants')
+        .populate('bannerImage', 'filename mimeType variants checksum')
+        .populate('lifestyleImage', 'filename mimeType variants checksum')
         .lean();
       if (!category) return fail(res, 'Category not found', 404, 'NOT_FOUND');
       const page = Math.max(1, parseInt(req.query.page) || 1);
@@ -161,7 +162,7 @@ function createRouter(env) {
       const pFilter = { ...visibleProducts, category: category._id };
       const [products, total] = await Promise.all([
         Product.find(pFilter).select('sku slug name pricePaise compareAtPaise metalLabel tags isBridal thumbnail')
-          .populate('thumbnail', 'filename mimeType variants').sort({ createdAt: -1, _id: 1 })
+          .populate('thumbnail', 'filename mimeType variants checksum').sort({ createdAt: -1, _id: 1 })
           .skip((page - 1) * limit).limit(limit).lean(),
         Product.countDocuments(pFilter),
       ]);

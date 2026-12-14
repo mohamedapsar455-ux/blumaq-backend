@@ -39,21 +39,22 @@ function createRouter(env) {
     try {
       const [sections, banners, announcement, categories, rates, visibleProducts] = await Promise.all([
         HomepageSection.find({ enabled: true })
-          .populate('videos.video', 'filename mimeType variants size')
-          .populate('videos.poster', 'filename mimeType variants')
+          .populate('videos.video', 'filename mimeType variants checksum size')
+          .populate('videos.poster', 'filename mimeType variants checksum')
+          .populate({ path: 'media.$*', select: 'checksum', match: { visibility: 'public', status: 'active' } })
           .sort({ order: 1 })
           .lean(),
         Banner.find({ type: 'hero', published: true })
-          .populate('image', 'filename mimeType variants')
-          .populate('layout.gemImage', 'filename mimeType variants')
-          .populate('layout.scatterImage', 'filename mimeType variants')
+          .populate('image', 'filename mimeType variants checksum')
+          .populate('layout.gemImage', 'filename mimeType variants checksum')
+          .populate('layout.scatterImage', 'filename mimeType variants checksum')
           .sort({ displayOrder: 1 })
           .lean(),
         Announcement.findOne({ status: 'active' }).lean(),
         Category.find({ status: 'active', showOnHome: true, archivedAt: null })
           .select('name slug thumbImage homeImage homeTileSize displayOrder stats')
-          .populate('thumbImage', 'filename mimeType variants')
-          .populate('homeImage', 'filename mimeType variants')
+          .populate('thumbImage', 'filename mimeType variants checksum')
+          .populate('homeImage', 'filename mimeType variants checksum')
           .sort({ displayOrder: 1 })
           .lean(),
         MetalRate.aggregate([
@@ -68,12 +69,14 @@ function createRouter(env) {
       await applyPublicCategoryStats(categories, env);
       const trending = await Product.find({ ...visibleProducts, tags: { $in: ['Bestseller', 'New'] } })
         .select('sku slug name pricePaise metalLabel tags thumbnail')
-        .populate('thumbnail', 'filename mimeType variants')
+        .populate('thumbnail', 'filename mimeType variants checksum')
         .sort({ _id: 1 })
         .limit(14)
         .lean();
 
       return success(res, {
+        // Store-wide Google Maps rating checked on the Madurai listing, independent of featured reviews.
+        reviewSummary: { rating: 4.9, checkedOn: '2026-12-14' },
         announcement,
         banners,
         sections,
