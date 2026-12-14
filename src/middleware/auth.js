@@ -7,6 +7,9 @@ const Session = require('../models/Session');
 const { writeAuditEvent } = require('../services/audit.service');
 
 function requireStaff(secret, { allowMustChange = false, localAdminAuthBypass = false } = {}) {
+  if (localAdminAuthBypass && (process.env.VERCEL === '1' || process.env.NODE_ENV === 'production')) {
+    localAdminAuthBypass = false;
+  }
   return async (req, res, next) => {
     if (localAdminAuthBypass) {
       const localAdminId = '000000000000000000000001';

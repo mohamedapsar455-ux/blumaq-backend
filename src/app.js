@@ -17,6 +17,13 @@ const firstPartyOrigins = [
 
 function createApp(env) {
   const app = express();
+  const routeEnv = {
+    ...env,
+    LOCAL_ADMIN_AUTH_BYPASS:
+      env.NODE_ENV === 'development' && env.LOCAL_ADMIN_AUTH_BYPASS === 'true' && !process.env.VERCEL
+        ? 'true'
+        : 'false',
+  };
   app.set('trust proxy', 1);
   const corsOrigins = (env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const origins = [...new Set([env.USER_SITE_URL, env.ADMIN_PANEL_URL, ...firstPartyOrigins, ...corsOrigins].filter(Boolean))];
@@ -95,7 +102,7 @@ function createApp(env) {
     });
   });
 
-  mountRoutes(app, env);
+  mountRoutes(app, routeEnv);
 
   app.use(notFound);
   app.use(errorHandler);

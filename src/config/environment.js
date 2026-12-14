@@ -17,11 +17,12 @@ const envSchema = z.object({
   DEV_PREVIEW_DRAFTS: z.enum(['true', 'false']).default('false'),
   UPLOAD_MAX_IMAGE_MB: z.coerce.number().positive().default(5),
   UPLOAD_MAX_VIDEO_MB: z.coerce.number().positive().default(50),
-}).superRefine((values, ctx) => {
+}).transform((values) => {
   if (values.LOCAL_ADMIN_AUTH_BYPASS === 'true' && (values.NODE_ENV !== 'development' || process.env.VERCEL === '1')) {
     console.warn('LOCAL_ADMIN_AUTH_BYPASS ignored in %s mode', values.NODE_ENV);
-    values.LOCAL_ADMIN_AUTH_BYPASS = 'false';
+    return { ...values, LOCAL_ADMIN_AUTH_BYPASS: 'false' };
   }
+  return values;
 });
 
 let env;
