@@ -1,3 +1,8 @@
+function flattenMedia(section) {
+  return section.media instanceof Map ? { ...section, media: Object.fromEntries(section.media) } : section;
+}
+
+const { storyData } = require('../config/our-story');
 const express = require('express');
 const { activeProductFilter, applyPublicCategoryStats } = require('../services/catalogue.service');
 const HomepageSection = require('../models/HomepageSection');
@@ -11,6 +16,16 @@ const { success } = require('../utils/response');
 
 function createRouter(env) {
   const router = express.Router();
+
+  router.get('/our-story', async (_req, res, next) => {
+    try {
+      const section = await HomepageSection.findOne({ key: 'our_story', enabled: true })
+        .populate({ path: 'media.$*', select: 'checksum', match: { status: 'active', visibility: 'public', mimeType: /^image\// } })
+        .lean();
+      res.set('Cache-Control', 'no-store');
+      return success(res, storyData(section && flattenMedia(section)));
+    } catch (err) { next(err); }
+  });
 
   router.get('/reviews', async (_req, res) => {
     res.set('Cache-Control', 'no-store');
@@ -38,7 +53,7 @@ function createRouter(env) {
   router.get('/', async (_req, res, next) => {
     try {
       const [sections, banners, announcement, categories, rates, visibleProducts] = await Promise.all([
-        HomepageSection.find({ enabled: true })
+        HomepageSection.find({ enabled: true, key: { $ne: 'our_story' } })
           .populate('videos.video', 'filename mimeType variants checksum size')
           .populate('videos.poster', 'filename mimeType variants checksum')
           .populate({ path: 'media.$*', select: 'checksum', match: { visibility: 'public', status: 'active' } })
@@ -79,7 +94,7 @@ function createRouter(env) {
         reviewSummary: { rating: 4.9, checkedOn: '2026-12-14' },
         announcement,
         banners,
-        sections,
+        sections: sections.map(flattenMedia),
         categories,
         rates,
         trending,

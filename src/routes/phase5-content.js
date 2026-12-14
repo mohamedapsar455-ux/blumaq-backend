@@ -138,12 +138,73 @@ function registerImages(router, staffAuth, csrf) {
   });
 }
 
+const { defaults, slots: storySlots, storyData } = require('../config/our-story');
+const storyFields = Object.fromEntries(Object.keys(defaults).map(key => [
+  key, z.string().trim().min(1).max(key.endsWith('Text') ? 5000 : 300),
+]));
+storyFields.email = z.string().trim().email().max(254);
+storyFields.phone = storyFields.secondPhone = z.string().trim().regex(/^\+?[0-9 ()-]{7,25}$/);
+const storyUpdate = z.object({
+  text: z.object(storyFields).strict(),
+  images: z.object(Object.fromEntries(storySlots.map(key => [key, objectId.nullable()]))).strict(),
+  version: z.number().int().nonnegative().nullable(),
+}).strict();
+
+function registerStory(router, staffAuth, csrf) {
+  const key = 'our_story';
+  router.get('/our-story', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
+    try {
+      return success(res, storyData(await HomepageSection.findOne({ key }).lean()));
+    } catch (err) { next(err); }
+  });
+
+  router.put('/our-story', staffAuth, requirePermission('banner.update'), csrf.session, async (req, res, next) => {
+    const parsed = storyUpdate.safeParse(req.body);
+    if (!parsed.success) return fail(res, 'Check the story text, phone numbers, email and image selections', 400, 'VALIDATION_ERROR');
+    const { text, images, version } = parsed.data;
+    const conflict = () => new AppError('Our Story has changed. Reload before saving.', 409, 'VERSION_CONFLICT');
+    try {
+      const saved = await withAuditedMutation(req, {
+        action: 'banner.update', entity: 'homepage_section', diff: { fields: ['our_story.rule', 'our_story.media'] },
+      }, async session => {
+        const current = await HomepageSection.findOne({ key }).session(session).lean();
+        if ((current ? current.__v ?? 0 : null) !== version) throw conflict();
+        const media = Object.fromEntries(Object.entries(images).filter(([, id]) => id));
+        const ids = [...new Set(Object.values(media))];
+        const count = await Asset.countDocuments({ _id: { $in: ids }, status: 'active',
+          assetType: 'banner', visibility: 'public', mimeType: /^image\// }).session(session);
+        if (count !== ids.length) throw new AppError('Choose active public banner images', 400, 'INVALID_ASSET');
+        const update = { rule: text, media };
+        const section = current
+          ? await HomepageSection.findOneAndUpdate({ _id: current._id, __v: version },
+            { $set: update, $inc: { __v: 1 } }, { session, returnDocument: 'after', runValidators: true })
+          : (await HomepageSection.create([{ key, ...update }], { session }))[0];
+        if (!section) throw conflict();
+        for (const slot of storySlots) {
+          const before = current?.media?.[slot];
+          const after = media[slot];
+          if (String(before) === String(after)) continue;
+          const usage = { model: 'HomepageSection', docId: section._id, field: 'media.' + slot };
+          if (before) await Asset.updateOne({ _id: before }, { $pull: { usage } }, { session });
+          if (after) await Asset.updateOne({ _id: after }, { $addToSet: { usage } }, { session });
+        }
+        return section;
+      });
+      return success(res, { version: saved.__v });
+    } catch (err) {
+      if (err.code === 11000) return next(conflict());
+      next(err);
+    }
+  });
+}
+
 function createRouter(env) {
   const router = express.Router();
   const staffAuth = requireStaff(env.JWT_STAFF_SECRET, { localAdminAuthBypass: env.LOCAL_ADMIN_AUTH_BYPASS === 'true' });
   const csrf = createCsrf(env);
 
   registerImages(router, staffAuth, csrf);
+  registerStory(router, staffAuth, csrf);
   router.get('/customer-sections', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
     try {
       const [section, reels, videoAssets, posterAssets] = await Promise.all([

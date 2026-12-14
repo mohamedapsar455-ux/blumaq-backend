@@ -9,6 +9,7 @@ const SECTION_KEYS = [
   'posters',
   'brand_video',
   'customer_content',
+  'our_story',
   'promise_band',
   'prices',
   'gifts',
