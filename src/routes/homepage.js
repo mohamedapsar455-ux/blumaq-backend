@@ -6,14 +6,15 @@ const Announcement = require('../models/Announcement');
 const Category = require('../models/Category');
 const Product = require('../models/Product');
 const MetalRate = require('../models/MetalRate');
-const { success, fail } = require('../utils/response');
+const customerReviews = require('../config/customer-reviews.json');
+const { success } = require('../utils/response');
 
 function createRouter(env) {
   const router = express.Router();
 
   router.get('/reviews', async (_req, res) => {
     res.set('Cache-Control', 'no-store');
-    if (!env.GOOGLE_PLACES_API_KEY || !env.GOOGLE_PLACE_ID) return success(res, []);
+    if (!env.GOOGLE_PLACES_API_KEY || !env.GOOGLE_PLACE_ID) return success(res, customerReviews);
     try {
       const url = 'https://places.googleapis.com/v1/places/' + encodeURIComponent(env.GOOGLE_PLACE_ID);
       const response = await fetch(url, {
@@ -28,9 +29,9 @@ function createRouter(env) {
         rating,
         feedback: originalText?.text || text?.text,
       })).filter(r => r.author && r.feedback && Number.isInteger(r.rating) && r.rating >= 1 && r.rating <= 5);
-      return success(res, feedback);
+      return success(res, feedback.length ? feedback : customerReviews);
     } catch {
-      return fail(res, 'Reviews are temporarily unavailable', 503, 'REVIEWS_UNAVAILABLE');
+      return success(res, customerReviews);
     }
   });
 
