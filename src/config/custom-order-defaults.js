@@ -86,8 +86,8 @@ const DEFAULT_CUSTOM_ORDER_SETTINGS = {
   },
   guide: { enabled: false, buttonText: 'Guide', images: [] },
   ticker: { enabled: true, intervalMs: 4000, messages: [
-    { text: 'BIS-hallmarked 18K gold', enabled: true, displayOrder: 0 },
-    { text: 'Natural diamonds, selected for brilliance', enabled: true, displayOrder: 1 },
+    { text: 'New arrivals — discover our latest diamond designs', enabled: true, displayOrder: 0 },
+    { text: 'BIS-hallmarked 18K gold', enabled: true, displayOrder: 1 },
     { text: 'Complimentary insured shipping across India', enabled: true, displayOrder: 2 },
   ] },
 };

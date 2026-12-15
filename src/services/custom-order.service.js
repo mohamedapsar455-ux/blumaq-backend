@@ -13,6 +13,12 @@ async function ensureCustomOrderSettings() {
     // A simultaneous first request can win the unique-key upsert race.
     if (error.code !== 11000) throw error;
   }
+  // Existing settings documents predate the ticker. Seed them once without
+  // overriding a ticker that an administrator has already configured.
+  await CustomOrderSettings.collection.updateOne(
+    { key: DEFAULT_CUSTOM_ORDER_SETTINGS.key, ticker: { $exists: false } },
+    { $set: { ticker: DEFAULT_CUSTOM_ORDER_SETTINGS.ticker } },
+  );
   return CustomOrderSettings.findOne({ key: DEFAULT_CUSTOM_ORDER_SETTINGS.key });
 }
 
