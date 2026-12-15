@@ -121,6 +121,11 @@ const settingsSchema = new mongoose.Schema({
     buttonText: { type: String, trim: true, maxlength: 60, default: 'Guide' },
     images: [{ image: assetId, caption: { type: String, trim: true, maxlength: 160, default: '' }, displayOrder: { type: Number, min: 0, default: 0 } }],
   },
+  ticker: {
+    enabled: { type: Boolean, default: false },
+    intervalMs: { type: Number, min: 2000, max: 15000, default: 4000 },
+    messages: [{ text: { type: String, trim: true, required: true, maxlength: 180 }, enabled: { type: Boolean, default: true }, displayOrder: { type: Number, min: 0, default: 0 } }],
+  },
 }, { timestamps: true, collection: 'custom_order_settings', optimisticConcurrency: true, strict: 'throw' });
 
 module.exports = mongoose.model('CustomOrderSettings', settingsSchema);

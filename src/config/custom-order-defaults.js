@@ -85,6 +85,11 @@ const DEFAULT_CUSTOM_ORDER_SETTINGS = {
     draftExpiryHours: 24,
   },
   guide: { enabled: false, buttonText: 'Guide', images: [] },
+  ticker: { enabled: true, intervalMs: 4000, messages: [
+    { text: 'BIS-hallmarked 18K gold', enabled: true, displayOrder: 0 },
+    { text: 'Natural diamonds, selected for brilliance', enabled: true, displayOrder: 1 },
+    { text: 'Complimentary insured shipping across India', enabled: true, displayOrder: 2 },
+  ] },
 };
 
 module.exports = { DEFAULT_CUSTOM_ORDER_SETTINGS };

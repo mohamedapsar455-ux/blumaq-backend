@@ -85,10 +85,15 @@ const guideSchema = z.object({
   images: z.array(z.object({ _id: objectId.optional(), id: z.string().optional(), image: objectId, caption: z.string().trim().max(160), displayOrder: z.number().int().min(0).max(1000) }).strict()).max(10),
 }).strict().refine((value) => !value.enabled || value.images.length > 0, 'Add at least one chart image before enabling the guide');
 
-const sectionSchemas = { banner: bannerSchema, form: formSchema, options: optionsSchema, guide: guideSchema };
+const tickerSchema = z.object({
+  enabled: z.boolean(), intervalMs: z.number().int().min(2000).max(15000),
+  messages: z.array(z.object({ text: z.string().trim().min(1).max(180), enabled: z.boolean(), displayOrder: z.number().int().min(0).max(1000) }).strict()).max(20),
+}).strict();
+
+const sectionSchemas = { banner: bannerSchema, form: formSchema, options: optionsSchema, guide: guideSchema, ticker: tickerSchema };
 const imagePaths = {
   banner: (value) => (value.slides || []).flatMap((item, index) => ['desktopImage', 'tabletImage', 'mobileImage', 'popupImage'].filter((key) => item[key]).map((key) => [String(item[key]), `banner.slides.${index}.${key}`])),
-  form: () => [], options: () => [],
+  form: () => [], options: () => [], ticker: () => [],
   guide: (value) => (value.images || []).map((item, index) => [String(item.image), `guide.images.${index}.image`]),
 };
 
@@ -109,6 +114,7 @@ function publicProjection(document) {
     form: document.form,
     options: document.options,
     guide: document.guide,
+    ticker: document.ticker,
   };
 }
 
