@@ -13,12 +13,19 @@ async function ensureCustomOrderSettings() {
     // A simultaneous first request can win the unique-key upsert race.
     if (error.code !== 11000) throw error;
   }
-  // Existing settings documents predate the ticker. Seed them once without
-  // overriding a ticker that an administrator has already configured.
-  await CustomOrderSettings.collection.updateOne(
-    { key: DEFAULT_CUSTOM_ORDER_SETTINGS.key, ticker: { $exists: false } },
-    { $set: { ticker: DEFAULT_CUSTOM_ORDER_SETTINGS.ticker } },
+  // Seed settings documents created with the schema's empty ticker defaults.
+  // The marker prevents later admin changes (including disabling the ticker)
+  // from being replaced on subsequent public settings reads.
+  const stored = await CustomOrderSettings.collection.findOne(
+    { key: DEFAULT_CUSTOM_ORDER_SETTINGS.key }, { projection: { ticker: 1, tickerConfigured: 1 } },
   );
+  if (stored && !stored.tickerConfigured) {
+    const hasMessages = Array.isArray(stored.ticker?.messages) && stored.ticker.messages.length > 0;
+    await CustomOrderSettings.collection.updateOne(
+      { _id: stored._id, tickerConfigured: { $ne: true } },
+      { $set: { ticker: hasMessages ? stored.ticker : DEFAULT_CUSTOM_ORDER_SETTINGS.ticker, tickerConfigured: true } },
+    );
+  }
   return CustomOrderSettings.findOne({ key: DEFAULT_CUSTOM_ORDER_SETTINGS.key });
 }
 

@@ -1,5 +1,6 @@
 const DEFAULT_CUSTOM_ORDER_SETTINGS = {
   key: 'custom_jewellery',
+  tickerConfigured: false,
   banner: {
     enabled: true,
     eyebrow: 'BESPOKE JEWELLERY',

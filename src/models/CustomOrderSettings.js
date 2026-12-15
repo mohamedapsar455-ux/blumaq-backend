@@ -64,6 +64,7 @@ const solitaireSchema = new mongoose.Schema({
 
 const settingsSchema = new mongoose.Schema({
   key: { type: String, required: true, unique: true, default: 'custom_jewellery' },
+  tickerConfigured: { type: Boolean, default: false },
   banner: {
     enabled: { type: Boolean, default: false },
     eyebrow: { type: String, trim: true, maxlength: 80, default: '' },

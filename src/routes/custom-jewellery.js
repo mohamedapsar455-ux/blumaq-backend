@@ -196,6 +196,7 @@ function createRouter(env) {
         await validateAssets(section, input.data, session);
         const previous = current[section].toObject ? current[section].toObject() : current[section];
         current.set(section, input.data);
+        if (section === 'ticker') current.tickerConfigured = true;
         await current.save({ session, validateModifiedOnly: true });
         await syncAssetUsage(section, previous, input.data, current._id, session);
         return current;
