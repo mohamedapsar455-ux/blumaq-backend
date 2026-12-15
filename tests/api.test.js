@@ -1504,3 +1504,82 @@ describe('Business and social settings API', () => {
     expect(saved.json.data.link).toBe('https://example.test/blumaq');
   });
 });
+
+describe('Custom jewellery settings API', () => {
+  it('seeds safe defaults on first read and only returns currently active promo slides', async () => {
+    const response = await req('/api/custom-jewellery/settings');
+    expect(response.status, JSON.stringify(response.json)).toBe(200);
+    expect(response.json.data.banner).toMatchObject({
+      enabled: true,
+      eyebrow: 'BESPOKE JEWELLERY',
+      heading: 'Customize Your Diamond Jewellery',
+      highlightWord: 'Diamond',
+      ctaText: 'Customize Now',
+    });
+    expect(response.json.data.banner.slides).toHaveLength(1);
+    expect(response.json.data.options.budget.enabled).toBe(false);
+    expect(response.json.data.options.advance.enabled).toBe(false);
+    expect(response.json.data.guide).toMatchObject({ enabled: false, images: [] });
+
+    const futureBanner = {
+      ...response.json.data.banner,
+      slides: [{ ...response.json.data.banner.slides[0], startsAt: '2099-01-01T00:00:00.000Z' }],
+    };
+    const cookie = await loginAsAdmin();
+    const saved = await req('/api/admin/custom-jewellery/settings/banner', {
+      method: 'PUT', cookie,
+      body: { version: response.json.data.version, data: futureBanner },
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    const hidden = await req('/api/custom-jewellery/settings');
+    expect(hidden.json.data.banner.enabled).toBe(false);
+    expect(hidden.json.data.banner.slides).toHaveLength(0);
+  });
+
+  it('requires staff authorization and supports audited versioned section saves', async () => {
+    expect((await req('/api/admin/custom-jewellery/settings')).status).toBe(401);
+    const cookie = await loginAsAdmin();
+    const current = await req('/api/admin/custom-jewellery/settings', { cookie });
+    expect(current.status).toBe(200);
+    const form = current.json.data.form;
+    const updatedForm = { ...form, subtitle: 'Synthetic custom order settings fixture.' };
+    const saved = await req('/api/admin/custom-jewellery/settings/form', {
+      method: 'PUT', cookie,
+      body: { version: current.json.data.__v, data: updatedForm },
+    });
+    expect(saved.status, JSON.stringify(saved.json)).toBe(200);
+    expect(saved.json.data.form.subtitle).toBe('Synthetic custom order settings fixture.');
+
+    const stale = await req('/api/admin/custom-jewellery/settings/form', {
+      method: 'PUT', cookie,
+      body: { version: current.json.data.__v, data: updatedForm },
+    });
+    expect(stale.status).toBe(409);
+    const audit = await mongoose.model('AuditLog').findOne({ action: 'custom_order_settings.form.update' }).lean();
+    expect(audit).toBeTruthy();
+  });
+
+  it('rejects settings that disable essential customer contact, payment, or unconfigured budget rules', async () => {
+    const cookie = await loginAsAdmin();
+    const current = await req('/api/admin/custom-jewellery/settings', { cookie });
+    const invalidForm = structuredClone(current.json.data.form);
+    invalidForm.fields.find(({ key }) => key === 'customerPhone').enabled = false;
+    expect((await req('/api/admin/custom-jewellery/settings/form', {
+      method: 'PUT', cookie, body: { version: current.json.data.__v, data: invalidForm },
+    })).status).toBe(400);
+
+    const invalidOptions = structuredClone(current.json.data.options);
+    invalidOptions.budget.enabled = true;
+    expect((await req('/api/admin/custom-jewellery/settings/options', {
+      method: 'PUT', cookie, body: { version: current.json.data.__v, data: invalidOptions },
+    })).status).toBe(400);
+  });
+
+  it('allocates distinct references under concurrent requests', async () => {
+    const { nextCustomOrderReference } = await import('../src/services/custom-order.service.js');
+    const timestamp = new Date('2026-12-15T12:00:00.000Z');
+    const references = await Promise.all(Array.from({ length: 20 }, () => nextCustomOrderReference(timestamp)));
+    expect(new Set(references).size).toBe(20);
+    expect(references).toContain('BQ-CUST-2026-0001');
+  });
+});

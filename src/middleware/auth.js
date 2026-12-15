@@ -70,6 +70,7 @@ const MODULE_PERMISSIONS = {
   reports_analytics: ['reports.view'],
   user_management: ['customer.view', 'customer.update_status', 'customer.export', 'role.view', 'role.create', 'role.update', 'role.delete', 'role.export', 'employee.view', 'employee.create', 'employee.update', 'employee.update_status'],
   system_settings: ['settings.business', 'settings.maintenance', 'settings.integrations', 'page.view', 'page.update', 'page.publish', 'social.manage', 'system.sitemap', 'system.analytics', 'system.currency', 'system.language', 'system.environment_view'],
+  custom_jewellery_management: ['custom_order_settings.view', 'custom_order_settings.update', 'custom_order.view', 'custom_order.update', 'custom_order.export'],
 };
 
 function effectivePermissions(role) {

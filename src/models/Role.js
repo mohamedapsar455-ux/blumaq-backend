@@ -9,6 +9,7 @@ const MODULES = [
   'reports_analytics',
   'user_management',
   'system_settings',
+  'custom_jewellery_management',
 ];
 
 const roleSchema = new mongoose.Schema(

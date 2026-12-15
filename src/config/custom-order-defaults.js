@@ -1,0 +1,91 @@
+const DEFAULT_CUSTOM_ORDER_SETTINGS = {
+  key: 'custom_jewellery',
+  banner: {
+    enabled: true,
+    eyebrow: 'BESPOKE JEWELLERY',
+    heading: 'Customize Your Diamond Jewellery',
+    highlightWord: 'Diamond',
+    tagline: 'Your Vision. Our Craftsmanship. Your Perfect Jewellery.',
+    description: 'Bring your dream jewellery to life with personalised designs, exquisite diamonds and expert craftsmanship.',
+    ctaText: 'Customize Now',
+    ctaColor: '#c39a5c',
+    backgroundStart: '#0c1b2f',
+    backgroundEnd: '#f7efe1',
+    textColor: '#ffffff',
+    overlayOpacity: 0.12,
+    animationEnabled: true,
+    trustPoints: [
+      { text: 'Certified Diamonds', icon: 'certificate', displayOrder: 0 },
+      { text: 'Crafted to Your Design', icon: 'design', displayOrder: 1 },
+      { text: 'Secure Advance Payment', icon: 'shield', displayOrder: 2 },
+    ],
+    slides: [{ enabled: true, displayOrder: 0, focalPosition: 'center' }],
+  },
+  form: {
+    popupHeading: 'Customize Your Diamond Jewellery',
+    subtitle: 'Tell us about your design and our jewellery experts will help bring it to life.',
+    steps: [
+      { key: 'design', label: 'Your design', displayOrder: 0 },
+      { key: 'preferences', label: 'Preferences', displayOrder: 1 },
+      { key: 'contact', label: 'Your details', displayOrder: 2 },
+      { key: 'payment', label: 'Review & advance', displayOrder: 3 },
+    ],
+    backText: 'Back',
+    nextText: 'Next',
+    submitText: 'Continue to secure payment',
+    consentText: 'I agree to the advance payment terms shown in this order summary.',
+    successMessage: 'Your custom jewellery request has been received.',
+    fields: [
+      { key: 'productCategory', enabled: true, label: 'Name of the Product', required: true, displayOrder: 0, step: 1 },
+      { key: 'goldPurity', enabled: true, label: 'Purity of Gold', required: true, displayOrder: 1, step: 1 },
+      { key: 'goldColour', enabled: true, label: 'Gold Colour', required: false, displayOrder: 2, step: 1 },
+      { key: 'productSize', enabled: true, label: 'Size of Product', required: false, displayOrder: 3, step: 1 },
+      { key: 'typeGauge', enabled: true, label: 'Type / Gauge', required: false, displayOrder: 4, step: 2 },
+      { key: 'diamondSize', enabled: true, label: 'Size of Diamond', required: true, displayOrder: 5, step: 2 },
+      { key: 'sampleDesign', enabled: true, label: 'Sample Design', required: false, displayOrder: 6, step: 2 },
+      { key: 'budget', enabled: true, label: 'Estimated Budget', required: true, displayOrder: 7, step: 2 },
+      { key: 'customerName', enabled: true, label: 'Name', required: true, displayOrder: 8, step: 3 },
+      { key: 'customerPhone', enabled: true, label: 'Phone', required: true, displayOrder: 9, step: 3 },
+      { key: 'customerEmail', enabled: true, label: 'Email', required: true, displayOrder: 10, step: 3 },
+      { key: 'requirements', enabled: true, label: 'Additional requirements', required: false, displayOrder: 11, step: 3 },
+      { key: 'consent', enabled: true, label: 'Advance payment consent', required: true, displayOrder: 12, step: 4 },
+      { key: 'payment', enabled: true, label: 'Advance payment', required: true, displayOrder: 13, step: 4 },
+    ],
+  },
+  options: {
+    purities: [
+      { key: '14', label: '14 KT', enabled: true, displayOrder: 0 },
+      { key: '18', label: '18 KT', enabled: true, displayOrder: 1 },
+      { key: '22', label: '22 KT', enabled: true, displayOrder: 2 },
+    ],
+    goldColours: [
+      { key: 'yellow', label: 'Yellow Gold', enabled: true, displayOrder: 0 },
+      { key: 'rose', label: 'Rose Gold', enabled: true, displayOrder: 1 },
+      { key: 'white', label: 'White Gold', enabled: true, displayOrder: 2 },
+    ],
+    sizeRules: [
+      { categorySlug: 'rings', field: 'ringSize', label: 'Ring size', options: [] },
+      { categorySlug: 'bangles', field: 'bangleSize', label: 'Bangle size', options: [] },
+      { categorySlug: 'bracelets', field: 'braceletLength', label: 'Bracelet length', options: [] },
+    ],
+    typeGauge: [
+      { key: 'metal', label: 'Metal', enabled: true, displayOrder: 0 },
+      { key: 'plastic', label: 'Plastic', enabled: true, displayOrder: 1 },
+    ],
+    diamondTypes: [
+      { key: 'solitaire', label: 'Solitaire', enabled: true, displayOrder: 0 },
+      { key: 'other', label: 'Other', enabled: true, displayOrder: 1 },
+    ],
+    solitaireSizes: [],
+    // Budget limits and advance amounts are intentionally unconfigured until
+    // the business supplies approved values. Money remains integer paise.
+    budget: { enabled: false, minPaise: 0, maxPaise: 0, defaultPaise: 0, stepPaise: 0 },
+    advance: { enabled: false, type: 'percentage', percentage: 0, amountPaise: 0 },
+    maxUploadBytes: 5 * 1024 * 1024,
+    maxFileCount: 5,
+    draftExpiryHours: 24,
+  },
+  guide: { enabled: false, buttonText: 'Guide', images: [] },
+};
+
+module.exports = { DEFAULT_CUSTOM_ORDER_SETTINGS };

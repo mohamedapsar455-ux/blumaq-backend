@@ -13,6 +13,7 @@ const { createRouter: phase5EditorialRouter } = require('./phase5-editorial');
 const { createRouter: customerRouter } = require('./customer');
 const { createRouter: enquiriesRouter, createPublicRouter: publicEnquiriesRouter } = require('./phase5-enquiries');
 const { createRouter: staffManagementRouter } = require('./staff-management');
+const { createRouter: customJewelleryRouter, createPublicRouter: publicCustomJewelleryRouter } = require('./custom-jewellery');
 
 function mountRoutes(app, env) {
   app.use('/api/products', productsRouter(env));
@@ -31,6 +32,8 @@ function mountRoutes(app, env) {
   app.use('/api/admin/enquiries', enquiriesRouter(env));
   app.use('/api/enquiries', publicEnquiriesRouter(env));
   app.use('/api/admin/staff', staffManagementRouter(env));
+  app.use('/api/custom-jewellery', publicCustomJewelleryRouter(env));
+  app.use('/api/admin/custom-jewellery', customJewelleryRouter(env));
 }
 
 module.exports = { mountRoutes };
