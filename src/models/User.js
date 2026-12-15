@@ -21,6 +21,7 @@ const userSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     email: { type: String, lowercase: true, trim: true },
     phone: { type: String, trim: true },
+    panHash: { type: String, select: false },
     passwordHash: { type: String, select: false },
     emailVerifiedAt: Date,
     phoneVerifiedAt: Date,
@@ -51,5 +52,6 @@ const userSchema = new mongoose.Schema(
 
 userSchema.index({ email: 1 }, { unique: true, sparse: true });
 userSchema.index({ phone: 1 }, { unique: true, sparse: true });
+userSchema.index({ panHash: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model('User', userSchema);

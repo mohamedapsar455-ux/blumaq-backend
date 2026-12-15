@@ -18,6 +18,8 @@ const addressSchema = z.object({ label: z.string().trim().max(40).optional(), na
 const cartItemSchema = z.object({ product: z.string().regex(/^[a-f\d]{24}$/i), purity: z.string().max(30).optional(), colour: z.string().max(30).optional(), diamondQuality: z.string().max(30).optional(), size: z.string().max(30).optional(), qty: z.number().int().min(1).max(5) }).strict();
 const orderListQuery = z.object({ page: z.coerce.number().int().min(1).max(100_000).default(1), limit: z.coerce.number().int().min(1).max(50).default(10) }).strict();
 const keyOf = (item) => [item.product, item.purity || '', item.colour || '', item.diamondQuality || '', item.size || ''].join('|');
+const customerPhone = z.string().trim().regex(/^\d{10}$/);
+const customerPan = z.string().trim().toUpperCase().regex(/^[A-Z]{5}\d{4}[A-Z]$/);
 
 const karatOf = (value) => {
   const match = String(value || '').match(/(?:^|\D)(14|18|22|24)\s*(?:k|kt)?(?:\D|$)/i);
@@ -51,6 +53,12 @@ function createRouter(env) {
   const customerCookie = { httpOnly: true, secure: isProduction, sameSite, path: '/api/customer', maxAge: 24 * 60 * 60 * 1000 };
   const clearCookie = (res) => res.clearCookie('customer_token', { path: customerCookie.path, httpOnly: true, secure: customerCookie.secure, sameSite: customerCookie.sameSite });
   const tokenHash = (token) => crypto.createHmac('sha256', env.REFRESH_TOKEN_SECRET).update(token).digest('hex');
+  const panHash = (pan) => crypto.createHmac('sha256', env.CREDENTIAL_ENCRYPTION_KEY).update(pan).digest('hex');
+  const hashesMatch = (stored, candidate) => {
+    if (!stored || !/^[a-f\d]{64}$/i.test(stored)) return false;
+    return crypto.timingSafeEqual(Buffer.from(stored, 'hex'), Buffer.from(candidate, 'hex'));
+  };
+  const normalizePhone = (value) => String(value || '').replace(/\D/g, '').slice(-10);
   const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: Number(env.AUTH_LOGIN_LIMIT) || 8, standardHeaders: true, legacyHeaders: false });
   router.use((req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
@@ -92,24 +100,32 @@ function createRouter(env) {
 
   router.post('/register', loginLimit, async (req, res, next) => {
     try {
-      const input = z.object({ name: z.string().trim().min(1).max(120), email: z.string().email().max(200).transform((v) => v.toLowerCase()), phone: z.string().trim().min(7).max(30).optional(), password: z.string().min(10).max(200) }).strict().parse(req.body);
-      const user = await User.create({ name: input.name, email: input.email, phone: input.phone, passwordHash: await bcrypt.hash(input.password, 12), status: 'active' });
+      const input = z.object({ name: z.string().trim().min(1).max(120), email: z.string().email().max(200).transform((v) => v.toLowerCase()), phone: customerPhone, pan: customerPan, password: z.string().min(10).max(200) }).strict().parse(req.body);
+      const user = await User.create({ name: input.name, email: input.email, phone: input.phone, panHash: panHash(input.pan), passwordHash: await bcrypt.hash(input.password, 12), status: 'active' });
       return created(res, { id: user._id, name: user.name, email: user.email });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid registration details', 400, 'VALIDATION_ERROR');
-      if (error.code === 11000) return fail(res, 'An account already uses that email or phone', 409, 'ACCOUNT_EXISTS');
+      if (error.code === 11000) return fail(res, 'An account already uses those details', 409, 'ACCOUNT_EXISTS');
       next(error);
     }
   });
 
   router.post('/login', loginLimit, async (req, res, next) => {
     try {
-      const input = z.object({ email: z.string().email().max(200), password: z.string().min(1).max(200) }).strict().parse(req.body);
+      const input = z.object({ email: z.string().email().max(200), phone: customerPhone, pan: customerPan, password: z.string().min(1).max(200) }).strict().parse(req.body);
       const email = input.email.toLowerCase();
-      const user = await User.findOne({ email }).select('+passwordHash name email phone status tokenVersion');
+      const user = await User.findOne({ email }).select('+passwordHash +panHash name email phone status tokenVersion');
       const hash = user?.passwordHash || '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
       const matches = await bcrypt.compare(input.password, hash);
       if (!matches || !user || user.status !== 'active' || !user.passwordHash) return fail(res, 'Invalid credentials', 401, 'INVALID_CREDENTIALS');
+      const submittedPanHash = panHash(input.pan);
+      if ((user.phone && normalizePhone(user.phone) !== input.phone) || (user.panHash && !hashesMatch(user.panHash, submittedPanHash))) {
+        return fail(res, 'Invalid credentials', 401, 'INVALID_CREDENTIALS');
+      }
+      // Backfill older accounts only after password verification.
+      if (!normalizePhone(user.phone)) user.phone = input.phone;
+      if (!user.panHash) user.panHash = submittedPanHash;
+      if (user.isModified('phone') || user.isModified('panHash')) await user.save();
       const raw = crypto.randomBytes(48).toString('base64url');
       const session = await Session.create({ subjectType: 'user', subject: user._id, refreshTokenHash: tokenHash(raw), tokenVersion: user.tokenVersion, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), userAgent: String(req.get('user-agent') || '').slice(0, 300) });
       const token = jwt.sign({ sub: String(user._id), sid: String(session._id), ver: user.tokenVersion, type: 'user' }, env.JWT_CUSTOMER_SECRET, { algorithm: 'HS256', expiresIn: '24h', issuer: 'blumaq-store', audience: 'blumaq-customer' });
@@ -117,6 +133,7 @@ function createRouter(env) {
       return success(res, { id: user._id, name: user.name, email: user.email, phone: user.phone });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid login details', 400, 'VALIDATION_ERROR');
+      if (error.code === 11000) return fail(res, 'The phone number or PAN is already linked to another account', 409, 'ACCOUNT_DETAILS_IN_USE');
       next(error);
     }
   });
@@ -128,7 +145,7 @@ function createRouter(env) {
   router.get('/me', customerAuth, (req, res) => success(res, req.customer));
   router.put('/profile', customerAuth, async (req, res, next) => {
     try {
-      const input = z.object({ name: z.string().trim().min(1).max(120), phone: z.string().trim().min(7).max(30).optional() }).strict().parse(req.body);
+      const input = z.object({ name: z.string().trim().min(1).max(120), phone: customerPhone }).strict().parse(req.body);
       const user = await User.findByIdAndUpdate(req.customer._id, { $set: input }, { returnDocument: 'after', runValidators: true }).select('name email phone addresses').lean();
       return success(res, user);
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid profile details', 400, 'VALIDATION_ERROR'); if (error.code === 11000) return fail(res, 'Phone number is already in use', 409, 'ACCOUNT_EXISTS'); next(error); }
