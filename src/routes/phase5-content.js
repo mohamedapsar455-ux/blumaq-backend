@@ -44,6 +44,7 @@ const bannerFields = {
 };
 const bannerCreate = z.object(bannerFields).strict();
 const bannerUpdate = z.object({ ...Object.fromEntries(Object.entries(bannerFields).map(([key, value]) => [key, value.optional()])), version: z.number().int().min(0) }).strict();
+const bannerPublicationUpdate = z.object({ published: z.boolean(), version: z.number().int().min(0) }).strict();
 const announcementCreate = z.object({
   text: z.string().trim().min(1).max(200), backgroundColor: colors.optional(), textColor: colors.optional(),
   status: z.enum(['active', 'inactive']).optional(),
@@ -310,7 +311,12 @@ function createRouter(env) {
       const filter = {};
       if (query.type) filter.type = query.type;
       if (query.published !== undefined) filter.published = query.published === 'true';
-      if (query.q) filter.$or = [{ smallTitle: { $regex: safeRegex(query.q), $options: 'i' } }, { bigTitle: { $regex: safeRegex(query.q), $options: 'i' } }, { description: { $regex: safeRegex(query.q), $options: 'i' } }];
+      if (query.q) filter.$or = [
+        { type: { $regex: safeRegex(query.q), $options: 'i' } },
+        { smallTitle: { $regex: safeRegex(query.q), $options: 'i' } },
+        { bigTitle: { $regex: safeRegex(query.q), $options: 'i' } },
+        { description: { $regex: safeRegex(query.q), $options: 'i' } },
+      ];
       const [docs, total] = await Promise.all([
         Banner.find(filter).populate('image mobileImage layout.gemImage layout.scatterImage', 'filename mimeType variants width height assetType').sort({ displayOrder: 1, _id: 1 }).skip((query.page - 1) * query.limit).limit(query.limit).lean(),
         Banner.countDocuments(filter),
@@ -365,6 +371,61 @@ function createRouter(env) {
       return success(res, updated);
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid banner data', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  router.put('/banners/:id/publication', staffAuth, requirePermission('banner.publish'), csrf.session, async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new AppError('Invalid banner ID', 400, 'INVALID_ID');
+      const { published, version } = bannerPublicationUpdate.parse(req.body);
+      const updated = await withAuditedMutation(req, {
+        action: published ? 'banner.publish' : 'banner.unpublish', entity: 'banner', entityId: req.params.id,
+        diff: { fields: ['published'], published },
+      }, async (session) => {
+        const current = await Banner.findOne({ _id: req.params.id, __v: version }).session(session);
+        if (!current) {
+          const exists = await Banner.exists({ _id: req.params.id }).session(session);
+          if (!exists) throw new AppError('Banner not found', 404, 'NOT_FOUND');
+          throw new AppError('Banner changed; reload before updating publication', 409, 'VERSION_CONFLICT');
+        }
+        if (published) {
+          if (!current.image) throw new AppError('Upload a banner image before publishing', 400, 'IMAGE_REQUIRED');
+          await validateBannerAssets({ image: current.image }, session);
+        }
+        current.published = published;
+        current.__v += 1;
+        await current.save({ session });
+        return current;
+      });
+      return success(res, updated);
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid banner publication data', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  router.delete('/banners/:id', staffAuth, requirePermission('banner.delete'), csrf.session, async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new AppError('Invalid banner ID', 400, 'INVALID_ID');
+      const { version } = z.object({ version: z.number().int().min(0) }).strict().parse(req.body);
+      const removed = await withAuditedMutation(req, {
+        action: 'banner.delete', entity: 'banner', entityId: req.params.id, diff: { version },
+      }, async (session) => {
+        const current = await Banner.findOne({ _id: req.params.id, __v: version }).session(session);
+        if (!current) {
+          const exists = await Banner.exists({ _id: req.params.id }).session(session);
+          if (!exists) throw new AppError('Banner not found', 404, 'NOT_FOUND');
+          throw new AppError('Banner changed; reload before deleting', 409, 'VERSION_CONFLICT');
+        }
+        const refs = [current.image, current.mobileImage, current.layout?.gemImage, current.layout?.scatterImage].filter(Boolean);
+        for (const id of refs) await Asset.updateOne({ _id: id }, { $pull: { usage: { model: 'Banner', docId: current._id } } }, { session });
+        await current.deleteOne({ session });
+        return { _id: current._id };
+      });
+      return success(res, removed);
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid banner deletion data', 400, 'VALIDATION_ERROR');
       next(error);
     }
   });

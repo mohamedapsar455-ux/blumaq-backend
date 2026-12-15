@@ -60,7 +60,7 @@ function createRouter(env) {
           .sort({ order: 1 })
           .lean(),
         Banner.find({ type: 'hero', published: true })
-          .populate('image', 'filename mimeType variants checksum')
+          .populate('image mobileImage', 'filename mimeType variants checksum')
           .populate('layout.gemImage', 'filename mimeType variants checksum')
           .populate('layout.scatterImage', 'filename mimeType variants checksum')
           .sort({ displayOrder: 1 })

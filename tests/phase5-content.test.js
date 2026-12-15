@@ -54,6 +54,21 @@ describe('Phase 5 Banner and Announcement APIs', () => {
     expect(response.body).toMatchObject({ success: true, data: [], pagination: { total: 0 } });
   });
 
+  it('returns populated desktop and mobile images for published hero banners', async () => {
+    const Asset = mongoose.model('Asset');
+    const Banner = mongoose.model('Banner');
+    const [desktop, mobile] = await Asset.create(['desktop', 'mobile'].map(filename => ({
+      fileId: new mongoose.Types.ObjectId(), filename: `${filename}.webp`, mimeType: 'image/webp',
+      assetType: 'banner', size: 64, checksum: `hero-${filename}`,
+    })));
+    await Banner.create({ type: 'hero', image: desktop._id, mobileImage: mobile._id, published: true, displayOrder: 0 });
+
+    const response = await request(app).get('/api/homepage');
+    expect(response.status).toBe(200);
+    expect(response.body.data.banners[0].image).toMatchObject({ _id: String(desktop._id), filename: 'desktop.webp' });
+    expect(response.body.data.banners[0].mobileImage).toMatchObject({ _id: String(mobile._id), filename: 'mobile.webp' });
+  });
+
   it('creates only unpublished banners, rejects mass assignment, and enforces versioned updates', async () => {
     const forbidden = await request(app).post('/api/admin/content/banners').set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
       .send({ type: 'hero', published: true });
@@ -75,6 +90,36 @@ describe('Phase 5 Banner and Announcement APIs', () => {
       .send({ version, bigTitle: 'Stale update' });
     expect(stale.status).toBe(409);
     expect(await mongoose.model('AuditLog').countDocuments({ entity: 'banner' })).toBe(2);
+  });
+
+  it('publishes, unpublishes, and deletes a banner with permission, CSRF, version, and asset cleanup', async () => {
+    const Asset = mongoose.model('Asset');
+    const image = await Asset.create({ fileId: new mongoose.Types.ObjectId(), filename: 'publish-banner.webp', mimeType: 'image/webp', assetType: 'banner', size: 64, checksum: 'publish-banner' });
+    const path = '/api/admin/content/banners';
+    const create = await request(app).post(path).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ type: 'hero', image: String(image._id), bigTitle: 'Live banner' });
+    expect(create.status, JSON.stringify(create.body)).toBe(201);
+    const banner = create.body.data;
+    const filtered = await request(app).get(path).set('Cookie', staffCookie).query({ q: 'hero' });
+    expect(filtered.body.data.some(({ _id }) => _id === banner._id)).toBe(true);
+
+    expect((await request(app).put(`${path}/${banner._id}/publication`).set('Cookie', staffCookie).send({ published: true, version: banner.__v })).status).toBe(403);
+    const published = await request(app).put(`${path}/${banner._id}/publication`).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ published: true, version: banner.__v });
+    expect(published.status, JSON.stringify(published.body)).toBe(200);
+    expect(published.body.data.published).toBe(true);
+    expect((await request(app).get('/api/homepage')).body.data.banners.some(({ _id }) => _id === banner._id)).toBe(true);
+
+    const unpublished = await request(app).put(`${path}/${banner._id}/publication`).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ published: false, version: published.body.data.__v });
+    expect(unpublished.status).toBe(200);
+    expect((await request(app).get('/api/homepage')).body.data.banners.some(({ _id }) => _id === banner._id)).toBe(false);
+
+    const removed = await request(app).delete(`${path}/${banner._id}`).set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken)
+      .send({ version: unpublished.body.data.__v });
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect(await mongoose.model('Banner').exists({ _id: banner._id })).toBeNull();
+    expect((await Asset.findById(image._id)).usage).toHaveLength(0);
   });
 
   it('escapes announcement text and keeps a single active announcement on publication', async () => {
