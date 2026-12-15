@@ -7,6 +7,7 @@ const enquirySchema = new mongoose.Schema(
     email: { type: String, lowercase: true, trim: true },
     location: String,
     message: { type: String, required: true, trim: true },
+    sampleFile: { type: mongoose.Schema.Types.ObjectId },
     status: { type: String, enum: ['new', 'in_progress', 'resolved'], default: 'new' },
     resolvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff' },
     resolvedAt: Date,

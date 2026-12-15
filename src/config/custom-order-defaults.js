@@ -54,9 +54,8 @@ const DEFAULT_CUSTOM_ORDER_SETTINGS = {
   },
   options: {
     purities: [
-      { key: '14', label: '14 KT', enabled: true, displayOrder: 0 },
-      { key: '18', label: '18 KT', enabled: true, displayOrder: 1 },
-      { key: '22', label: '22 KT', enabled: true, displayOrder: 2 },
+      { key: '18', label: '18 KT', enabled: true, displayOrder: 0 },
+      { key: '22', label: '22 KT', enabled: true, displayOrder: 1 },
     ],
     goldColours: [
       { key: 'yellow', label: 'Yellow Gold', enabled: true, displayOrder: 0 },

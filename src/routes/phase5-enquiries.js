@@ -17,18 +17,19 @@ const { pipeline } = require('node:stream/promises');
 const sharp = require('sharp');
 
 async function saveSample(encoded) {
+  if (typeof encoded !== 'string' || encoded.length > 960000) return null;
   const buffer = Buffer.from(encoded, 'base64');
-  if (buffer[0] !== 0xff || buffer[1] !== 0xd8) return null;
+  if (!buffer.length || buffer.length > 700 * 1024) return null;
   let image;
   try {
-    image = await sharp(buffer, { limitInputPixels: 1280 * 1280, failOn: 'error' })
-      .rotate().webp({ quality: 88 }).toBuffer();
+    image = await sharp(buffer, { limitInputPixels: 16_000_000, failOn: 'error' })
+      .rotate().resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer();
   } catch {
     return null;
   }
   // Keep customer designs out of the public asset catalogue.
   const stream = getBucket().openUploadStream('design.webp', {
-    metadata: { visibility: 'private', purpose: 'product-enquiry' },
+    metadata: { visibility: 'private', purpose: 'customer-enquiry' },
   });
   await pipeline([image], stream);
   return stream.id;
@@ -50,8 +51,8 @@ const statusSchema = z.object({
   query: z.object({}).strict(),
   params: z.object({ type: z.enum(['general', 'product']), id: z.string() }).strict(),
 }).strict();
-const fields = 'name phone email location message status resolvedBy resolvedAt createdAt updatedAt __v';
-const productFields = `${fields} mobile whatsappOptIn product productSnapshot sampleFile`;
+const fields = 'name phone email location message sampleFile status resolvedBy resolvedAt createdAt updatedAt __v';
+const productFields = `${fields} mobile whatsappOptIn product productSnapshot`;
 
 function createRouter(env) {
   const router = express.Router();
@@ -59,6 +60,16 @@ function createRouter(env) {
   const read = [staffAuth, requirePermission('enquiry.view')];
   const write = [staffAuth, requirePermission('enquiry.resolve')];
   const csrf = createCsrf(env);
+
+  router.get('/general/:id/sample', ...read, async (req, res, next) => {
+    try {
+      const enquiry = mongoose.Types.ObjectId.isValid(req.params.id)
+        ? await Enquiry.findById(req.params.id).select('sampleFile').lean() : null;
+      if (!enquiry?.sampleFile) return fail(res, 'Sample unavailable', 404, 'NOT_FOUND');
+      res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }).type('image/webp');
+      await pipeline(getBucket().openDownloadStream(enquiry.sampleFile), res);
+    } catch (error) { next(error); }
+  });
 
   router.get('/product/:id/sample', ...read, async (req, res, next) => {
     try {
@@ -126,6 +137,7 @@ function createPublicRouter(env) {
     email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
     location: z.string().trim().min(1).max(120),
     message: z.string().trim().max(2000).optional().default(''),
+    sample: z.string().min(4).max(960000).base64().optional(),
   }).strict();
   const productSchema = contactSchema.extend({
     sample: z.string().min(4).max(900000).base64().optional(),
@@ -136,11 +148,20 @@ function createPublicRouter(env) {
   const metadata = (req) => ({ ipHash: hashIp(req.ip), userAgent: String(req.get('user-agent') || '').slice(0, 300) });
 
   router.post('/general', submitLimit, async (req, res, next) => {
+    let sampleFile;
     try {
       const input = contactSchema.parse(req.body);
-      const enquiry = await Enquiry.create({ name: input.name, phone: input.phone, email: input.email, location: input.location, message: input.message || 'General website enquiry', ...metadata(req) });
+      if (input.sample) {
+        sampleFile = await saveSample(input.sample);
+        if (!sampleFile) return fail(res, 'Invalid sample image', 400, 'INVALID_SAMPLE');
+      }
+      const enquiry = await Enquiry.create({ name: input.name, phone: input.phone, email: input.email, location: input.location, message: input.message || 'General website enquiry', sampleFile, ...metadata(req) });
       return created(res, { id: enquiry._id, status: enquiry.status });
-    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid enquiry details', 400, 'VALIDATION_ERROR'); next(error); }
+    } catch (error) {
+      if (sampleFile) { try { await getBucket().delete(sampleFile); } catch { /* best effort cleanup */ } }
+      if (error instanceof z.ZodError) return fail(res, 'Invalid enquiry details', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
   });
   router.post('/product', submitLimit, async (req, res, next) => {
     try {
