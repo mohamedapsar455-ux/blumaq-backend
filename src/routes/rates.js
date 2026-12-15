@@ -110,6 +110,66 @@ function createRouter(env) {
     }
   });
 
+  const idParams = z.object({ id: z.string().regex(/^[a-f\d]{24}$/i, 'Invalid rate ID') }).strict();
+  const metalUpdateSchema = z.object({
+    body: z.object({ metal: z.literal('gold'), karat: z.union([z.literal(14), z.literal(18), z.literal(22), z.literal(24)]), ratePerG: decimalString, effectiveFrom: effectiveDate }).strict(),
+    query: z.object({}).strict(), params: idParams,
+  }).strict();
+  router.put('/metals/:id', ...write, validate(metalUpdateSchema), async (req, res, next) => {
+    try {
+      const value = req.validated.body;
+      const updated = await withAuditedMutation(req, { action: 'pricing.metal_rate.update', entity: 'metal_rate', diff: { fields: ['karat', 'ratePerG', 'effectiveFrom'] } }, async session => {
+        const record = await MetalRate.findById(req.params.id).session(session);
+        if (!record || record.metal !== 'gold') return null;
+        record.karat = value.karat; record.ratePerG = mongoose.Types.Decimal128.fromString(value.ratePerG);
+        record.effectiveFrom = value.effectiveFrom; record.setBy = req.staff?.sub;
+        await record.save({ session }); return record;
+      });
+      if (!updated) return fail(res, 'Gold rate not found', 404, 'NOT_FOUND');
+      return success(res, serializeRate(updated.toObject(), 'ratePerG'));
+    } catch (error) {
+      if (error.code === 11000) return fail(res, 'A rate already exists for this karat and effective time', 409, 'RATE_CONFLICT');
+      next(error);
+    }
+  });
+  const diamondUpdateSchema = z.object({
+    body: z.object({ quality: z.string().trim().min(1).max(100), ratePerCt: decimalString, effectiveFrom: effectiveDate }).strict(),
+    query: z.object({}).strict(), params: idParams,
+  }).strict();
+  router.put('/diamonds/:id', ...write, validate(diamondUpdateSchema), async (req, res, next) => {
+    try {
+      const value = req.validated.body;
+      const updated = await withAuditedMutation(req, { action: 'pricing.diamond_rate.update', entity: 'diamond_rate', diff: { fields: ['quality', 'ratePerCt', 'effectiveFrom'] } }, async session => {
+        const record = await DiamondRate.findById(req.params.id).session(session);
+        if (!record) return null;
+        record.quality = value.quality; record.ratePerCt = mongoose.Types.Decimal128.fromString(value.ratePerCt);
+        record.effectiveFrom = value.effectiveFrom; record.setBy = req.staff?.sub;
+        await record.save({ session }); return record;
+      });
+      if (!updated) return fail(res, 'Diamond rate not found', 404, 'NOT_FOUND');
+      return success(res, serializeRate(updated.toObject(), 'ratePerCt'));
+    } catch (error) {
+      if (error.code === 11000) return fail(res, 'A rate already exists for this quality and effective time', 409, 'RATE_CONFLICT');
+      next(error);
+    }
+  });
+  const deleteRate = (model, route, metalOnly = false) => router.delete(`/${route}/:id`, ...write,
+    validate(z.object({ body: z.object({}).strict(), query: z.object({}).strict(), params: idParams }).strict()), async (req, res, next) => {
+      try {
+        const removed = await withAuditedMutation(req, {
+          action: `pricing.${metalOnly ? 'metal' : 'diamond'}_rate.delete`, entity: metalOnly ? 'metal_rate' : 'diamond_rate', diff: { fields: ['deleted'] },
+        }, async session => {
+          const record = await model.findById(req.params.id).session(session);
+          if (!record || (metalOnly && record.metal !== 'gold')) return null;
+          await record.deleteOne({ session }); return record;
+        });
+        if (!removed) return fail(res, 'Rate not found', 404, 'NOT_FOUND');
+        return success(res, { id: removed._id, deleted: true });
+      } catch (error) { next(error); }
+    });
+  deleteRate(MetalRate, 'metals', true);
+  deleteRate(DiamondRate, 'diamonds');
+
   return router;
 }
 
