@@ -93,6 +93,8 @@ function createRouter(env) {
         .limit(14)
         .lean();
 
+      const popupMedia = offerPopupSection?.media instanceof Map ? Object.fromEntries(offerPopupSection.media) : offerPopupSection?.media;
+
       return success(res, {
         // Store-wide Google Maps rating checked on the Madurai listing, independent of featured reviews.
         reviewSummary: { rating: 4.9, checkedOn: '2026-12-14' },
