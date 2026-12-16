@@ -611,10 +611,15 @@ function createRouter(env) {
         const category = doc.category; const images = Array.isArray(doc.images) ? doc.images : [];
         const imageIds = [...new Set(images.map(({ asset }) => String(asset)))];
         const validImages = imageIds.length ? await Asset.countDocuments({ _id: { $in: imageIds }, status: 'active', visibility: 'public', mimeType: /^image\// }).session(session) : 0;
-        if (doc.verification !== 'verified' || doc.priceVerification !== 'verified' || !doc.pricePaise || doc.pricePaise <= 0 ||
-          !category || category.status !== 'active' || category.archivedAt || !doc.thumbnail || doc.thumbnail.status !== 'active' ||
-          doc.thumbnail.visibility !== 'public' || !images.length || validImages !== imageIds.length || !doc.name || !doc.sku) {
-          throw new AppError('Product does not meet publication requirements', 409, 'PUBLICATION_INELIGIBLE');
+        const requirements = [];
+        if (doc.verification !== 'verified') requirements.push('verify product details');
+        if (doc.priceVerification !== 'verified' || !doc.pricePaise || doc.pricePaise <= 0) requirements.push('verify a positive selling price');
+        if (!category || category.status !== 'active' || category.archivedAt) requirements.push('select an active category');
+        if (!doc.thumbnail || doc.thumbnail.status !== 'active' || doc.thumbnail.visibility !== 'public') requirements.push('select a public active thumbnail');
+        if (!images.length || validImages !== imageIds.length) requirements.push('add at least one public active product image');
+        if (!doc.name || !doc.sku) requirements.push('add the product name and SKU');
+        if (requirements.length) {
+          throw new AppError(`Cannot publish: ${requirements.join('; ')}.`, 409, 'PUBLICATION_INELIGIBLE');
         }
         doc.status = 'published'; doc.isActive = true; doc.publishedAt = new Date(); doc.__v += 1; await doc.save({ session }); return doc;
       });
