@@ -13,7 +13,7 @@ function goldValuePaise(ratePerG, weightG) {
   return Number(rounded);
 }
 
-function calculatePriceChartRows(configuredRows, ratePerG) {
+function calculatePriceChartRows(configuredRows, ratePerG, { taxPercent = 3 } = {}) {
   const goldRows = configuredRows.filter((row) => row.kind === 'gold');
   if (!configuredRows.length || !goldRows.length) throw new AppError('A gold row must be configured for this product in Admin', 409, 'PRICE_CHART_NOT_CONFIGURED');
   let subtotalPaise = 0;
@@ -27,13 +27,14 @@ function calculatePriceChartRows(configuredRows, ratePerG) {
     return { component: row.component, kind: row.kind, ratePerG: row.kind === 'gold' ? Number(ratePerG) : null, weightG, valuePaise };
   });
   subtotalPaise = Math.max(0, subtotalPaise);
-  const gstPercent = 3;
-  const gstExact = (BigInt(subtotalPaise) * BigInt(gstPercent) + 50n) / 100n;
+  const gstPercentValue = Number(taxPercent);
+  const taxScale = BigInt(Math.round(gstPercentValue * 10000));
+  const gstExact = (BigInt(subtotalPaise) * taxScale + 500000n) / 1000000n;
   if (gstExact > BigInt(Number.MAX_SAFE_INTEGER)) throw new AppError('GST value exceeds the supported amount', 422, 'PRICE_CHART_VALUE_TOO_LARGE');
   const gstPaise = Number(gstExact);
   const grandTotalPaise = subtotalPaise + gstPaise;
   if (!Number.isSafeInteger(grandTotalPaise)) throw new AppError('Price chart total exceeds the supported amount', 422, 'PRICE_CHART_TOTAL_TOO_LARGE');
-  return { rows, subtotalPaise, gstPercent, gstPaise, grandTotalPaise, complete: true, fixedTotal: false };
+  return { rows, subtotalPaise, gstPercent: gstPercentValue, gstPaise, grandTotalPaise, complete: true, fixedTotal: false };
 }
 
 function fallbackPriceChart(product, karat, ratePerG, rateEffectiveFrom) {
@@ -52,6 +53,8 @@ function fallbackPriceChart(product, karat, ratePerG, rateEffectiveFrom) {
     karat, currency: 'INR', ratePerG, rateEffectiveFrom, rows,
     subtotalPaise: storedAmount(product.subtotalPaise), gstPercent: 3,
     gstPaise: storedAmount(product.taxPaise), grandTotalPaise: storedAmount(product.pricePaise),
+    originalPricePaise: Number.isSafeInteger(product.compareAtPaise) && product.compareAtPaise > Number(product.pricePaise || 0)
+      ? product.compareAtPaise : Number(product.pricePaise || 0),
     complete: false, fixedTotal: true,
   };
 }

@@ -55,7 +55,10 @@ const productSchema = new mongoose.Schema(
     metalColour: { type: String, enum: METAL_COLOURS },
 
     goldKarat: { type: Number, enum: KARATS },
+    grossWeightG: mongoose.Schema.Types.Decimal128,
     goldWeightG: mongoose.Schema.Types.Decimal128,
+    wastagePercent: { type: Number, min: 0, max: 100 },
+    makingChargePerG: mongoose.Schema.Types.Decimal128,
     goldRatePerG: mongoose.Schema.Types.Decimal128,
     goldPricePaise: Number,
     totalGramWeight: mongoose.Schema.Types.Decimal128,

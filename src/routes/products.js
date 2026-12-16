@@ -23,7 +23,8 @@ const productBody = z.object({
   descriptionHtml: z.string().max(20000).optional(), shortDescription: z.string().max(500).optional(),
   category: z.string().min(1), brand: z.string().optional(), tags: z.array(z.enum(['Bestseller','New','Bridal','Signature','Gift','For Him'])).max(20).optional(),
   isBridal: z.boolean().optional(), metalLabel: z.string().max(80).optional(), metalColour: z.enum(['yellow','rose','white']).optional(),
-  goldKarat: z.number().int().refine((v) => [14,18,22,24].includes(v)).optional(), goldWeightG: decimalInput.optional(),
+  goldKarat: z.number().int().refine((v) => [14,18,22,24].includes(v)).optional(), grossWeightG: decimalInput.optional(), goldWeightG: decimalInput.optional(),
+  wastagePercent: z.number().min(0).max(100).optional(), makingChargePerG: decimalInput.optional(),
   goldRatePerG: decimalInput.optional(), goldPricePaise: z.number().int().min(0).optional(), totalGramWeight: decimalInput.optional(),
   diamondCarat: decimalInput.optional(), diamondRatePerCt: decimalInput.optional(), diamondWeightCt: decimalInput.optional(),
   diamondPricePaise: z.number().int().min(0).optional(), diamondPcs: z.number().int().min(0).max(100000).optional(),
@@ -92,26 +93,53 @@ function safeHtml(value = '') {
 }
 
 async function buildPriceChartQuote(product, karat) {
-  const configuredRows = product.priceChart || [];
+  let configuredRows = product.priceChart || [];
   const goldRows = configuredRows.filter((row) => row.kind === 'gold');
   const rateRecord = await MetalRate.findOne({
     metal: 'gold', karat, effectiveFrom: { $lte: new Date() },
   }).sort({ effectiveFrom: -1, _id: -1 }).select('ratePerG effectiveFrom').lean();
   if (!rateRecord) throw new AppError(`No current ${karat} KT gold rate is configured`, 409, 'GOLD_RATE_UNAVAILABLE');
   const rate = rateRecord.ratePerG.toString();
+  if (product.grossWeightG != null) {
+    const gross = Number(product.grossWeightG.toString());
+    const diamondWeight = Number(product.diamondWeightCt?.toString() || 0);
+    const netWeight = Number(product.netWeightG?.toString() || (gross - diamondWeight / 5));
+    if (!(netWeight > 0)) throw new AppError('Net gold weight must be greater than zero', 409, 'PRICE_WEIGHT_INVALID');
+    const wastagePercent = Number(product.wastagePercent || 0);
+    let rows = [
+      { component: 'Gold', kind: 'gold', weightG: String(netWeight) },
+      ...(wastagePercent > 0 ? [{ component: `Wastage (${wastagePercent}%)`, kind: 'charge', valuePaise: Math.round(netWeight * Number(rate) * 100 * wastagePercent / 100) }] : []),
+      ...(Number(product.makingChargePerG || 0) > 0 ? [{ component: 'Making charges', kind: 'charge', valuePaise: Math.round(netWeight * Number(product.makingChargePerG.toString()) * 100) }] : []),
+      ...(diamondWeight > 0 && Number(product.diamondRatePerCt || 0) > 0 ? [{ component: 'Diamond', kind: 'charge', valuePaise: Math.round(diamondWeight * Number(product.diamondRatePerCt.toString()) * 100) }] : []),
+      ...configuredRows.filter((row) => row.kind !== 'gold'),
+    ];
+    const beforeDiscount = calculatePriceChartRows(rows, rate, { taxPercent: 0 }).subtotalPaise;
+    if (product.discount?.value > 0) {
+      const discountPaise = product.discount.type === 'percentage'
+        ? Math.round(beforeDiscount * Number(product.discount.value) / 100)
+        : Math.round(Number(product.discount.value) * 100);
+      rows.push({ component: 'Discount', kind: 'discount', valuePaise: Math.min(beforeDiscount, discountPaise) });
+    }
+    const calculated = calculatePriceChartRows(rows, rate, { taxPercent: product.taxPercent ?? 3 });
+    const tax = Number(product.taxPercent ?? 3);
+    const originalPricePaise = Math.round(beforeDiscount * (1 + tax / 100));
+    calculated.originalPricePaise = product.compareAtPaise > calculated.grandTotalPaise ? product.compareAtPaise : originalPricePaise;
+    return { karat, currency: 'INR', ratePerG: rate, rateEffectiveFrom: rateRecord.effectiveFrom, ...calculated };
+  }
   if (!configuredRows.length) return fallbackPriceChart(product, karat, rate, rateRecord.effectiveFrom);
   const effectiveRows = goldRows.length || !product.goldWeightG
     ? configuredRows
     : [{ component: 'Gold', kind: 'gold', weightG: product.goldWeightG }, ...configuredRows];
   if (!effectiveRows.some((row) => row.kind === 'gold')) return fallbackPriceChart(product, karat, rate, rateRecord.effectiveFrom);
   const calculated = calculatePriceChartRows(effectiveRows, rate);
+  calculated.originalPricePaise = product.compareAtPaise > calculated.grandTotalPaise ? product.compareAtPaise : calculated.grandTotalPaise;
   return { karat, currency: 'INR', ratePerG: rate, rateEffectiveFrom: rateRecord.effectiveFrom, ...calculated };
 }
 
 function safePublicProduct(product) {
   if (!product) return product;
   const fields = ['_id','sku','slug','name','descriptionHtml','shortDescription','category','brand','tags','isBridal',
-    'metalLabel','metalColour','goldKarat','goldWeightG','goldPricePaise','totalGramWeight','diamondCarat',
+    'metalLabel','metalColour','goldKarat','grossWeightG','goldWeightG','wastagePercent','makingChargePerG','goldPricePaise','totalGramWeight','diamondCarat',
     'diamondWeightCt','diamondPricePaise','diamondPcs','clarity','color','metalPurity','netWeightG',
     'minOrderQty','shippingCostPaise','pricePaise','compareAtPaise','images','thumbnail','youtubeUrl','metaTitle','metaDescription','metaImage'];
   const output = Object.fromEntries(fields.filter((field) => Object.hasOwn(product, field)).map((field) => [field, product[field]]));
@@ -326,7 +354,7 @@ function createRouter(env) {
       const product = await Product.findOne({
         $or: [{ slug: req.params.slugOrCode.toLowerCase() }, { sku: req.params.slugOrCode.toUpperCase() }],
         ...await activeProductFilter(env),
-      }).select('goldWeightG goldPricePaise diamondWeightCt diamondPricePaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart').lean();
+      }).select('goldWeightG grossWeightG netWeightG goldPricePaise diamondWeightCt diamondPricePaise diamondRatePerCt wastagePercent makingChargePerG taxPercent discount compareAtPaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart').lean();
       if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
       return success(res, await buildPriceChartQuote(product, input.data.karat));
     } catch (error) { next(error); }
@@ -454,6 +482,11 @@ function createRouter(env) {
         const slug = await uniqueSlug(base, session);
         const values = { ...data, sku, slug, category: category._id, brand: brand?._id, status: 'draft', isActive: true,
           verification: 'pending', priceVerification: 'pending', pricePaise: data.priceOverridePaise ?? data.pricePaise ?? 0 };
+        if (values.grossWeightG != null) {
+          const net = Number(values.grossWeightG) - Number(values.diamondWeightCt || 0) / 5;
+          if (!(net > 0)) throw new AppError('Gross weight must exceed diamond weight converted to grams', 400, 'PRICE_WEIGHT_INVALID');
+          values.netWeightG = String(net); values.goldWeightG = String(net);
+        }
         if (data.priceOverridePaise !== undefined) values.pricingMode = 'override';
         if (values.descriptionHtml) values.descriptionHtml = safeHtml(values.descriptionHtml);
         await validateProductAssets(data, session);
@@ -523,7 +556,13 @@ function createRouter(env) {
           for (const id of oldIds.filter((id) => !nextIds.includes(id))) await Asset.updateOne({ _id: id }, { $pull: { usage: { model: 'Product', docId: current._id, field: 'images' } } }, { session });
           for (const id of nextIds.filter((id) => !oldIds.includes(id))) await Asset.updateOne({ _id: id }, { $addToSet: { usage: { model: 'Product', docId: current._id, field: 'images' } } }, { session });
         }
-        Object.assign(current, data); current.__v += 1; await current.save({ session }); return current;
+        Object.assign(current, data);
+        if (current.grossWeightG != null && (data.grossWeightG !== undefined || data.diamondWeightCt !== undefined)) {
+          const net = Number(current.grossWeightG.toString()) - Number(current.diamondWeightCt?.toString() || 0) / 5;
+          if (!(net > 0)) throw new AppError('Gross weight must exceed diamond weight converted to grams', 400, 'PRICE_WEIGHT_INVALID');
+          current.netWeightG = String(net); current.goldWeightG = String(net);
+        }
+        current.__v += 1; await current.save({ session }); return current;
       });
       if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
       return success(res, product);
