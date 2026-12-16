@@ -65,7 +65,7 @@ const MODULE_PERMISSIONS = {
   dashboard: ['dashboard.view'],
   order_management: ['order.view', 'order.update_status', 'order.update_shipment', 'order.invoice', 'order.export'],
   product_management: ['category.view', 'category.create', 'category.update', 'category.delete', 'product.view', 'product.create', 'product.update', 'product.archive', 'product.export', 'product.import', 'pricing.view', 'pricing.update', 'bulk.view', 'bulk.create', 'bulk.update', 'bulk.delete', 'enquiry.view', 'enquiry.resolve', 'blog.view', 'blog.create', 'blog.update', 'blog.delete', 'blog.publish', 'wishlist.view', 'wishlist.export', 'coupon.view', 'coupon.create', 'coupon.update', 'coupon.delete', 'asset.view', 'asset.upload', 'asset.update', 'asset.delete'],
-  promotion_management: ['banner.view', 'banner.create', 'banner.update', 'banner.delete', 'banner.publish', 'promotion.deal_manage', 'promotion.announcement', 'promotion.home_sections', 'asset.view', 'asset.upload'],
+  promotion_management: ['banner.view', 'banner.create', 'banner.update', 'banner.delete', 'banner.publish', 'promotion.deal_manage', 'promotion.announcement', 'promotion.home_sections', 'asset.view', 'asset.upload', 'asset.delete'],
   help_support: ['support.view'],
   reports_analytics: ['reports.view'],
   user_management: ['customer.view', 'customer.update_status', 'customer.export', 'role.view', 'role.create', 'role.update', 'role.delete', 'role.export', 'employee.view', 'employee.create', 'employee.update', 'employee.update_status'],

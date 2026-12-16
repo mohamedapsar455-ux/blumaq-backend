@@ -327,8 +327,10 @@ async function getAssetRangeStream(assetId, start, end) {
   return { stream, asset, start, end, total: asset.size };
 }
 
-async function deleteAsset(assetId) {
-  const asset = await Asset.findById(assetId);
+async function deleteAsset(assetId, { session } = {}) {
+  const assetQuery = Asset.findById(assetId);
+  if (session) assetQuery.session(session);
+  const asset = await assetQuery;
   if (!asset) throw new AppError('Asset not found', 404, 'NOT_FOUND');
 
   const activeUsage = asset.usage.filter((u) => u.model && u.docId);
@@ -345,7 +347,7 @@ async function deleteAsset(assetId) {
     await deleteFromGridFS(bucket, asset.fileId);
   }
 
-  await Asset.findByIdAndDelete(assetId);
+  await Asset.findByIdAndDelete(assetId, session ? { session } : undefined);
   return { deleted: true };
 }
 

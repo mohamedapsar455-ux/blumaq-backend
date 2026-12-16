@@ -155,6 +155,22 @@ function createRouter(env) {
     } catch (error) { next(error); }
   });
 
+  router.delete('/admin/videos/:id', staffAuth, requirePermission('asset.delete'), csrf.session, async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) return fail(res, 'Invalid video ID', 400, 'INVALID_ID');
+      const deleted = await withAuditedMutation(req, {
+        action: 'asset.delete', entity: 'asset', diff: { fields: ['video'] },
+      }, async (session) => {
+        const asset = await Asset.findById(req.params.id).session(session).select('_id assetType').lean();
+        if (!asset) throw new AppError('Video not found', 404, 'NOT_FOUND');
+        if (asset.assetType !== 'video') throw new AppError('Only video assets can be deleted here', 400, 'INVALID_ASSET');
+        await assetService.deleteAsset(asset._id, { session });
+        return { _id: asset._id };
+      });
+      return success(res, { deleted: true, id: String(deleted._id) });
+    } catch (error) { next(error); }
+  });
+
   router.get('/:id{/:variant}', async (req, res, next) => {
     try {
       const variant = req.params.variant || 'original';
