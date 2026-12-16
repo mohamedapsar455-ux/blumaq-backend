@@ -304,7 +304,7 @@ function createRouter(env) {
         if (reelsHeading !== undefined) content.reelsHeading = reelsHeading;
         if (reelsDescription !== undefined) content.reelsDescription = reelsDescription;
         const updated = current
-          ? await HomepageSection.findOneAndUpdate({ _id: current._id, __v: version }, { $set: content, $inc: { __v: 1 } },
+          ? await HomepageSection.findOneAndUpdate({ _id: current._id, __v: version }, { $set: { ...content, enabled: true }, $inc: { __v: 1 } },
             { session, returnDocument: 'after', runValidators: true })
           : (await HomepageSection.create([{ key: 'customer_content', ...content }], { session }))[0];
         if (!updated) throw new AppError('Homepage content changed; reload before saving', 409, 'VERSION_CONFLICT');
