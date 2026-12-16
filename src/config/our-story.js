@@ -13,7 +13,7 @@ const defaults = {
   "solitaireTitle": "Solitaire Diamond Jewellery and Solitaire Diamonds",
   "solitaireText": "We also make Solitaire Diamond Rings on pre-order basis. We also sell Solitaire Diamond Stone for the customers on pre-order basis.",
   "addressTitle": "Office Address",
-  "address": "323, AK Towers, 80 feet Road, Anna Nagar, Madurai, Tamil Nadu 625020",
+  "address": "AK Towers, Vaigai Colony, Madurai, Sathamangalam, Tamil Nadu 625020",
   "phoneTitle": "Phone Number",
   "phone": "+91-8807360600",
   "secondPhone": "+91-9791200916",
@@ -24,8 +24,12 @@ const defaults = {
 const slots = ["banner","rings","wedding","gold","solitaire","pattern","gallery1","gallery2","gallery3","gallery4","gallery5","gallery6"];
 
 function storyData(section) {
+  const text = { ...defaults, ...section?.rule };
+  if (/323\s*,?\s*AK Towers|80 feet Road|Anna Nagar/i.test(text.address || '')) {
+    text.address = defaults.address;
+  }
   return {
-    text: { ...defaults, ...section?.rule },
+    text,
     images: Object.fromEntries(slots.map(key => [key, section?.media?.[key] || null])),
     version: section ? section.__v ?? 0 : null,
   };
