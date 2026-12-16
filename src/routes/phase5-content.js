@@ -24,7 +24,9 @@ const customerContentUpdate = z.object({
   writeReviewUrl: httpsLink,
   instagramUrl: httpsLink,
   faq: z.array(z.object({ question: z.string().trim().min(1).max(180), answer: z.string().trim().min(1).max(2000) }).strict()).min(1).max(30),
-  videos: z.array(z.object({ video: objectId, poster: objectId.optional(), caption: z.string().trim().min(1).max(160) }).strict()).min(1).max(12),
+  reelsHeading: z.string().trim().min(1).max(100).optional(),
+  reelsDescription: z.string().trim().max(500).optional(),
+  videos: z.array(z.object({ video: objectId, poster: objectId.optional(), caption: z.string().trim().min(1).max(160), heading: z.string().trim().max(100).optional(), content: z.string().trim().max(500).optional() }).strict()).min(1).max(12),
   version: z.number().int().min(0).nullable(),
 }).strict();
 const optionalText = (max) => z.string().trim().max(max).transform(escapeHtml).optional();
@@ -217,15 +219,15 @@ function createRouter(env) {
       const videoIds = new Set(videoAssets.map(({ _id }) => String(_id)));
       const posterIds = new Set(posterAssets.map(({ _id }) => String(_id)));
       const videos = (section?.videos || reels?.videos || []).filter(({ video }) => videoIds.has(String(video)))
-        .map(({ video, poster, caption }) => ({ video, poster: posterIds.has(String(poster)) ? poster : undefined, caption }));
+        .map(({ video, poster, caption, heading, content }) => ({ video, poster: posterIds.has(String(poster)) ? poster : undefined, caption, heading, content }));
       const { faq, ...links } = customerContentDefaults;
-      return success(res, { ...links, ...section?.rule, faq: section?.items ?? faq, videos, version: section?.__v ?? null, videoAssets, posterAssets });
+      return success(res, { ...links, ...section?.rule, reelsHeading: section?.reelsHeading || 'Watch the sparkle', reelsDescription: section?.reelsDescription || '', faq: section?.items ?? faq, videos, version: section?.__v ?? null, videoAssets, posterAssets });
     } catch (error) { next(error); }
   });
 
   router.put('/customer-sections', staffAuth, requirePermission('banner.update'), csrf.session, async (req, res, next) => {
     try {
-      const { version, faq, videos, ...rule } = customerContentUpdate.parse(req.body);
+      const { version, faq, videos, reelsHeading, reelsDescription, ...rule } = customerContentUpdate.parse(req.body);
       const section = await withAuditedMutation(req, { action: 'banner.update', entity: 'homepage_section', diff: { fields: ['rule', 'items', 'videos'] } }, async (session) => {
         const current = await HomepageSection.findOne({ key: 'customer_content' }).session(session);
         if ((current?.__v ?? null) !== version) throw new AppError('Homepage content changed; reload before saving', 409, 'VERSION_CONFLICT');
@@ -242,6 +244,8 @@ function createRouter(env) {
         }
 
         const content = { rule, items: faq, videos };
+        if (reelsHeading !== undefined) content.reelsHeading = reelsHeading;
+        if (reelsDescription !== undefined) content.reelsDescription = reelsDescription;
         const updated = current
           ? await HomepageSection.findOneAndUpdate({ _id: current._id, __v: version }, { $set: content, $inc: { __v: 1 } },
             { session, returnDocument: 'after', runValidators: true })

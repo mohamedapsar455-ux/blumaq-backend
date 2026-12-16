@@ -24,6 +24,8 @@ const SECTION_KEYS = [
 const homepageSectionSchema = new mongoose.Schema(
   {
     key: { type: String, enum: SECTION_KEYS, required: true },
+    reelsHeading: { type: String, trim: true, maxlength: 100 },
+    reelsDescription: { type: String, trim: true, maxlength: 500 },
     heading: String,
     kicker: String,
     description: String,
@@ -37,6 +39,8 @@ const homepageSectionSchema = new mongoose.Schema(
         video: { type: mongoose.Schema.Types.ObjectId, ref: 'Asset' },
         poster: { type: mongoose.Schema.Types.ObjectId, ref: 'Asset' },
         caption: String,
+        heading: { type: String, trim: true, maxlength: 100 },
+        content: { type: String, trim: true, maxlength: 500 },
       },
     ],
     enabled: { type: Boolean, default: true },
