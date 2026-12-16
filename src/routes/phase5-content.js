@@ -224,6 +224,7 @@ function createRouter(env) {
       const section = await HomepageSection.findOne({ key: 'offer_popup' })
         .populate({ path: 'media.$*', select: 'filename mimeType variants width height assetType', match: { assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// } })
         .lean();
+      const media = section?.media instanceof Map ? Object.fromEntries(section.media) : section?.media;
       return success(res, section ? {
         _id: section._id, version: section.__v ?? 0, enabled: section.enabled !== false,
         image: media?.image || null, heading: section.heading || '', description: section.description || '',
