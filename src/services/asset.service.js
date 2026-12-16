@@ -165,6 +165,23 @@ async function prepareMediaImage(buffer, { assetType, originalFilename, uploaded
   }
 }
 
+async function prepareMediaVideo(buffer, { originalFilename, uploadedBy, maxBytes = 50 * 1024 * 1024 } = {}) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0 || buffer.length > maxBytes) throw new AppError('Video must be between 1 byte and 50 MB', 413, 'VIDEO_SIZE');
+  const { fileTypeFromBuffer } = await import('file-type');
+  const detected = await fileTypeFromBuffer(buffer);
+  const mimeType = { mp4: 'video/mp4', webm: 'video/webm' }[detected?.ext];
+  if (!mimeType) throw new AppError('Use an MP4 or WebM video', 415, 'UNSUPPORTED_MEDIA');
+  const checksum = computeChecksum(buffer);
+  const existing = await Asset.findOne({ checksum, assetType: 'video', status: 'active' });
+  if (existing) return { asset: existing, created: false, fileIds: [] };
+  const safeName = String(originalFilename || `reel.${detected.ext}`).replace(/[^a-zA-Z0-9._-]/g, '-').slice(-120).toLowerCase();
+  const assetId = new mongoose.Types.ObjectId();
+  const fileId = await uploadToGridFS(getBucket(), buffer, safeName, { assetId, checksum, contentType: mimeType, variant: 'original' });
+  return { asset: { _id: assetId, fileId, filename: safeName || `reel.${detected.ext}`, originalFilename: String(originalFilename || safeName),
+    mimeType, size: buffer.length, assetType: 'video', variants: [], alt: '', checksum, visibility: 'public', status: 'active',
+    uploadedBy: uploadedBy || 'staff', usage: [] }, created: true, fileIds: [fileId] };
+}
+
 async function discardPreparedCategoryImage(prepared) {
   if (!prepared?.created || !prepared.fileIds?.length) return;
   const bucket = getBucket();
@@ -349,6 +366,7 @@ module.exports = {
   uploadAsset,
   prepareCategoryImage,
   prepareMediaImage,
+  prepareMediaVideo,
   discardPreparedCategoryImage,
   getAssetStream,
   getAssetRangeStream,

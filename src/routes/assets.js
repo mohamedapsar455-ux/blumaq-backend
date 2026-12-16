@@ -8,8 +8,12 @@ const { createCsrf } = require('../middleware/csrf');
 const { withAuditedMutation } = require('../services/audit.service');
 const { success, created, paginated, fail } = require('../utils/response');
 const { AppError } = require('../utils/AppError');
+const VideoUpload = require('../models/VideoUpload');
+const mongoose = require('mongoose');
 
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
+const VIDEO_CHUNK_BYTES = 4 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
 const safeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function createRouter(env) {
@@ -18,6 +22,7 @@ function createRouter(env) {
   const csrf = createCsrf(env);
   const adminRead = [staffAuth, requirePermission('asset.view')];
   const uploadRaw = express.raw({ type: 'application/octet-stream', limit: MAX_MEDIA_BYTES });
+  const uploadVideoChunk = express.raw({ type: 'application/octet-stream', limit: VIDEO_CHUNK_BYTES });
 
   const listQuery = z.object({
     q: z.string().trim().max(100).optional(),
@@ -65,6 +70,89 @@ function createRouter(env) {
       }
       next(err);
     }
+  });
+
+  router.post('/admin/video-uploads', staffAuth, requirePermission('asset.upload'), csrf.session, async (req, res, next) => {
+    try {
+      const input = z.object({ filename: z.string().trim().min(1).max(255), size: z.number().int().min(1).max(MAX_VIDEO_BYTES) }).strict().parse(req.body);
+      const expired = await VideoUpload.find({ expiresAt: { $lte: new Date() } }).select('chunks').lean();
+      const bucket = assetService.getBucket();
+      await Promise.all(expired.flatMap((session) => session.chunks.map((chunk) => bucket.delete(chunk.fileId).catch(() => {}))));
+      if (expired.length) await VideoUpload.deleteMany({ _id: { $in: expired.map((session) => session._id) } });
+      const session = await VideoUpload.create({ originalFilename: input.filename, totalSize: input.size, chunkSize: VIDEO_CHUNK_BYTES,
+        chunkCount: Math.ceil(input.size / VIDEO_CHUNK_BYTES), uploadedBy: req.staff.sub, expiresAt: new Date(Date.now() + 2 * 60 * 60 * 1000), chunks: [] });
+      return created(res, { uploadId: session.id, chunkSize: session.chunkSize, chunkCount: session.chunkCount });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Select an MP4 or WebM video no larger than 50 MB', 400, 'INVALID_VIDEO_UPLOAD');
+      next(error);
+    }
+  });
+
+  router.post('/admin/video-uploads/:uploadId/chunks/:index', staffAuth, requirePermission('asset.upload'), csrf.session, uploadVideoChunk, async (req, res, next) => {
+    try {
+      const { uploadId, index: rawIndex } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(uploadId)) return fail(res, 'Invalid video upload', 400, 'INVALID_ID');
+      const index = Number(rawIndex);
+      const upload = await VideoUpload.findOne({ _id: uploadId, uploadedBy: req.staff.sub });
+      if (!upload || upload.expiresAt <= new Date()) return fail(res, 'Video upload expired; start again', 410, 'UPLOAD_EXPIRED');
+      if (!Number.isInteger(index) || index < 0 || index >= upload.chunkCount || !Buffer.isBuffer(req.body) || !req.body.length) return fail(res, 'Invalid video chunk', 400, 'INVALID_VIDEO_CHUNK');
+      const expectedSize = Math.min(upload.chunkSize, upload.totalSize - index * upload.chunkSize);
+      if (req.body.length !== expectedSize) return fail(res, 'Video chunk size does not match the upload', 400, 'INVALID_VIDEO_CHUNK');
+      const checksum = assetService.computeChecksum(req.body);
+      if (index < upload.chunks.length) {
+        if (upload.chunks[index].checksum !== checksum) return fail(res, 'This video chunk was already uploaded with different content', 409, 'VIDEO_CHUNK_CONFLICT');
+        return success(res, { nextChunk: upload.chunks.length });
+      }
+      if (index !== upload.chunks.length) return fail(res, 'Upload video chunks in order', 409, 'VIDEO_CHUNK_ORDER');
+      const bucket = assetService.getBucket();
+      const stream = bucket.openUploadStream(`video-upload-${upload.id}-${index}`, { metadata: { kind: 'temporary_video_chunk', uploadId: upload._id, index } });
+      const savedChunk = new Promise((resolve, reject) => { stream.once('finish', resolve); stream.once('error', reject); });
+      stream.end(req.body);
+      await savedChunk;
+      upload.chunks.push({ fileId: stream.id, size: req.body.length, checksum });
+      try { await upload.save(); } catch (error) { await bucket.delete(stream.id).catch(() => {}); throw error; }
+      return success(res, { nextChunk: upload.chunks.length });
+    } catch (error) { next(error); }
+  });
+
+  router.post('/admin/video-uploads/:uploadId/complete', staffAuth, requirePermission('asset.upload'), csrf.session, async (req, res, next) => {
+    let prepared;
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.uploadId)) return fail(res, 'Invalid video upload', 400, 'INVALID_ID');
+      const upload = await VideoUpload.findOne({ _id: req.params.uploadId, uploadedBy: req.staff.sub });
+      if (!upload || upload.expiresAt <= new Date()) return fail(res, 'Video upload expired; start again', 410, 'UPLOAD_EXPIRED');
+      if (upload.chunks.length !== upload.chunkCount || upload.chunks.reduce((total, chunk) => total + chunk.size, 0) !== upload.totalSize) return fail(res, 'Video upload is incomplete', 409, 'UPLOAD_INCOMPLETE');
+      const bucket = assetService.getBucket();
+      const parts = [];
+      for (const chunk of upload.chunks) {
+        const buffers = [];
+        for await (const part of bucket.openDownloadStream(chunk.fileId)) buffers.push(part);
+        parts.push(Buffer.concat(buffers, chunk.size));
+      }
+      prepared = await assetService.prepareMediaVideo(Buffer.concat(parts, upload.totalSize), { originalFilename: upload.originalFilename, uploadedBy: req.staff.sub, maxBytes: MAX_VIDEO_BYTES });
+      const asset = prepared.created
+        ? await withAuditedMutation(req, { action: 'asset.upload', entity: 'asset', diff: { fields: ['assetType', 'filename', 'checksum'] } }, async (session) => {
+          const [saved] = await Asset.create([prepared.asset], { session }); return saved;
+        })
+        : prepared.asset;
+      await Promise.all(upload.chunks.map((chunk) => bucket.delete(chunk.fileId).catch(() => {})));
+      await upload.deleteOne();
+      return created(res, asset);
+    } catch (error) {
+      if (prepared?.created) await Promise.all(prepared.fileIds.map((fileId) => assetService.getBucket().delete(fileId).catch(() => {})));
+      next(error);
+    }
+  });
+
+  router.delete('/admin/video-uploads/:uploadId', staffAuth, requirePermission('asset.upload'), csrf.session, async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.uploadId)) return fail(res, 'Invalid video upload', 400, 'INVALID_ID');
+      const upload = await VideoUpload.findOne({ _id: req.params.uploadId, uploadedBy: req.staff.sub });
+      if (!upload) return success(res, { deleted: true });
+      await Promise.all(upload.chunks.map((chunk) => assetService.getBucket().delete(chunk.fileId).catch(() => {})));
+      await upload.deleteOne();
+      return success(res, { deleted: true });
+    } catch (error) { next(error); }
   });
 
   router.get('/:id{/:variant}', async (req, res, next) => {
