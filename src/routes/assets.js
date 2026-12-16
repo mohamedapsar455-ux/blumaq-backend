@@ -15,7 +15,28 @@ const mongoose = require('mongoose');
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
 const VIDEO_CHUNK_BYTES = 4 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
+const VIDEO_RANGE_BYTES = 4 * 1024 * 1024;
 const safeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function parseVideoRange(header, total) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(header || '').trim());
+  if (!match || (!match[1] && !match[2])) return null;
+  let start;
+  let end;
+  if (!match[1]) {
+    const suffixLength = Number(match[2]);
+    if (!Number.isSafeInteger(suffixLength) || suffixLength < 1) return null;
+    const length = Math.min(suffixLength, VIDEO_RANGE_BYTES, total);
+    start = total - length;
+    end = total - 1;
+  } else {
+    start = Number(match[1]);
+    const requestedEnd = match[2] ? Number(match[2]) : start + VIDEO_RANGE_BYTES - 1;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(requestedEnd) || start < 0 || requestedEnd < start || start >= total) return null;
+    end = Math.min(requestedEnd, total - 1, start + VIDEO_RANGE_BYTES - 1);
+  }
+  return { start, end };
+}
 
 function createRouter(env) {
   const router = express.Router();
@@ -204,9 +225,14 @@ function createRouter(env) {
 
       if (asset.mimeType.startsWith('video/') && req.headers.range) {
         const total = asset.size;
-        const parts = req.headers.range.replace(/bytes=/, '').split('-');
-        const start = parseInt(parts[0], 10);
-        const end = parts[1] ? parseInt(parts[1], 10) : Math.min(start + 1024 * 1024, total - 1);
+        const range = parseVideoRange(req.headers.range, total);
+        if (!range) {
+          stream.destroy();
+          res.set('Content-Range', `bytes */${total}`);
+          res.set('Accept-Ranges', 'bytes');
+          return res.status(416).end();
+        }
+        const { start, end } = range;
 
         stream.destroy();
         const { stream: rangeStream } = await assetService.getAssetRangeStream(req.params.id, start, end);
@@ -223,6 +249,7 @@ function createRouter(env) {
       res.set({
         'Content-Type': contentType,
         'Cache-Control': 'public, max-age=31536000, immutable',
+        ...(asset.mimeType.startsWith('video/') ? { 'Accept-Ranges': 'bytes' } : {}),
       });
       if (size != null) res.set('Content-Length', String(size));
 
