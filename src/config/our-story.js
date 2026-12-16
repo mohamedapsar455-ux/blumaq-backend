@@ -13,7 +13,7 @@ const defaults = {
   "solitaireTitle": "Solitaire Diamond Jewellery and Solitaire Diamonds",
   "solitaireText": "We also make Solitaire Diamond Rings on pre-order basis. We also sell Solitaire Diamond Stone for the customers on pre-order basis.",
   "addressTitle": "Office Address",
-  "address": "AK Towers, Vaigai Colony, Madurai, Sathamangalam, Tamil Nadu 625020",
+  "address": "323, AK Towers, 80 Feet Road, Anna Nagar, Madurai, Tamil Nadu 625020",
   "phoneTitle": "Phone Number",
   "phone": "+91-8807360600",
   "secondPhone": "+91-9791200916",
@@ -25,7 +25,7 @@ const slots = ["banner","rings","wedding","gold","solitaire","pattern","gallery1
 
 function storyData(section) {
   const text = { ...defaults, ...section?.rule };
-  if (/323\s*,?\s*AK Towers|80 feet Road|Anna Nagar/i.test(text.address || '')) {
+  if (/Vaigai Colony|Sathamangalam/i.test(text.address || '')) {
     text.address = defaults.address;
   }
   return {
