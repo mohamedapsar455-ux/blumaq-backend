@@ -16,10 +16,20 @@ const envSchema = z.object({
   GOOGLE_PLACES_API_KEY: z.string().trim().optional(),
   GOOGLE_PLACE_ID: z.string().trim().optional(),
   CORS_ORIGINS: z.string().default(''),
+  // Express "trust proxy" value: 'true', 'false', a hop count, or a comma-separated subnet list.
+  TRUST_PROXY: z.string().trim().default('true'),
+  RATE_LIMIT_READ_MAX: z.coerce.number().int().positive().default(3000),
+  RATE_LIMIT_WRITE_MAX: z.coerce.number().int().positive().default(300),
   DEV_PREVIEW_DRAFTS: z.enum(['true', 'false']).default('false'),
   UPLOAD_MAX_IMAGE_MB: z.coerce.number().positive().default(5),
   UPLOAD_MAX_VIDEO_MB: z.coerce.number().positive().default(50),
-}).transform((values) => {
+}).transform((input) => {
+  // Browsers send Origin without a path or trailing slash; store site URLs the same way.
+  const values = {
+    ...input,
+    USER_SITE_URL: new URL(input.USER_SITE_URL).origin,
+    ADMIN_PANEL_URL: new URL(input.ADMIN_PANEL_URL).origin,
+  };
   if (values.LOCAL_ADMIN_AUTH_BYPASS === 'true' && (values.NODE_ENV !== 'development' || process.env.VERCEL === '1')) {
     console.warn('LOCAL_ADMIN_AUTH_BYPASS ignored in %s mode', values.NODE_ENV);
     return { ...values, LOCAL_ADMIN_AUTH_BYPASS: 'false' };

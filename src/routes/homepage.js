@@ -81,7 +81,7 @@ function createRouter(env) {
         ]),
         activeProductFilter(env),
         HomepageSection.findOne({ key: 'offer_popup' })
-          .populate({ path: 'media.$*', select: 'filename mimeType variants width height assetType', match: { assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// } })
+          .populate({ path: 'media.$*', select: 'filename mimeType variants width height checksum assetType', match: { assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// } })
           .lean(),
       ]);
 

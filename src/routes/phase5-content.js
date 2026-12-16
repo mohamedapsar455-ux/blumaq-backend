@@ -394,7 +394,7 @@ function createRouter(env) {
     try {
       const data = bannerCreate.parse(req.body);
       if (data.startsAt && data.endsAt && data.startsAt >= data.endsAt) throw new AppError('Banner end time must follow its start time', 400, 'VALIDATION_ERROR');
-      for (const button of [data.button1, data.button2].filter(Boolean)) if (!safeLink(button.link)) throw new AppError('Banner buttons must use a safe HTTPS or same-site link', 400, 'INVALID_LINK');
+      for (const button of [data.button1, data.button2].filter((button) => button?.link)) if (!safeLink(button.link)) throw new AppError('Banner buttons must use a safe HTTPS or same-site link', 400, 'INVALID_LINK');
       const doc = await withAuditedMutation(req, { action: 'banner.create', entity: 'banner', diff: { fields: Object.keys(data) } }, async (session) => {
         await validateBannerAssets(data, session);
         const [createdBanner] = await Banner.create([{ ...data, published: false }], { session });
@@ -417,7 +417,7 @@ function createRouter(env) {
       if (!existing) return fail(res, 'Banner not found', 404, 'NOT_FOUND');
       const merged = { ...existing, ...data, layout: data.layout ? { ...existing.layout, ...data.layout } : existing.layout };
       if (merged.startsAt && merged.endsAt && merged.startsAt >= merged.endsAt) throw new AppError('Banner end time must follow its start time', 400, 'VALIDATION_ERROR');
-      for (const button of [merged.button1, merged.button2].filter(Boolean)) if (!safeLink(button.link)) throw new AppError('Banner buttons must use a safe HTTPS or same-site link', 400, 'INVALID_LINK');
+      for (const button of [merged.button1, merged.button2].filter((button) => button?.link)) if (!safeLink(button.link)) throw new AppError('Banner buttons must use a safe HTTPS or same-site link', 400, 'INVALID_LINK');
       const updated = await withAuditedMutation(req, { action: 'banner.update', entity: 'banner', entityId: existing._id, diff: { fields: Object.keys(data) } }, async (session) => {
         const current = await Banner.findOne({ _id: req.params.id, __v: version }).session(session);
         if (!current) throw new AppError('Banner changed; reload before saving', 409, 'VERSION_CONFLICT');

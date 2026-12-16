@@ -9,6 +9,16 @@ const { createCsrf } = require('../middleware/csrf');
 const { withAuditedMutation } = require('../services/audit.service');
 const { success, created, paginated, fail } = require('../utils/response');
 const { AppError } = require('../utils/AppError');
+const { repriceFormulaProducts } = require('../services/product-pricing.service');
+const { logger } = require('../utils/logger');
+
+// Formula-priced products follow the admin gold and diamond rates; re-price them whenever a rate changes.
+async function repriceAfterRateChange() {
+  try { return await repriceFormulaProducts(); } catch (error) {
+    logger?.error?.({ err: error.message }, 'Re-pricing after a rate change failed');
+    return null;
+  }
+}
 
 const serializeRate = (doc, field) => ({ ...doc, [field]: doc[field]?.toString() });
 
@@ -75,6 +85,7 @@ function createRouter(env) {
         }], { session });
         return record;
       });
+      await repriceAfterRateChange();
       return created(res, serializeRate(doc.toObject(), 'ratePerG'));
     } catch (error) {
       if (error.code === 11000) return fail(res, 'A rate already exists for this metal, karat and effective time', 409, 'RATE_CONFLICT');
@@ -103,6 +114,7 @@ function createRouter(env) {
         }], { session });
         return record;
       });
+      await repriceAfterRateChange();
       return created(res, serializeRate(doc.toObject(), 'ratePerCt'));
     } catch (error) {
       if (error.code === 11000) return fail(res, 'A rate already exists for this quality and effective time', 409, 'RATE_CONFLICT');
@@ -126,6 +138,7 @@ function createRouter(env) {
         await record.save({ session }); return record;
       });
       if (!updated) return fail(res, 'Gold rate not found', 404, 'NOT_FOUND');
+      await repriceAfterRateChange();
       return success(res, serializeRate(updated.toObject(), 'ratePerG'));
     } catch (error) {
       if (error.code === 11000) return fail(res, 'A rate already exists for this karat and effective time', 409, 'RATE_CONFLICT');
@@ -147,6 +160,7 @@ function createRouter(env) {
         await record.save({ session }); return record;
       });
       if (!updated) return fail(res, 'Diamond rate not found', 404, 'NOT_FOUND');
+      await repriceAfterRateChange();
       return success(res, serializeRate(updated.toObject(), 'ratePerCt'));
     } catch (error) {
       if (error.code === 11000) return fail(res, 'A rate already exists for this quality and effective time', 409, 'RATE_CONFLICT');
@@ -164,6 +178,7 @@ function createRouter(env) {
           await record.deleteOne({ session }); return record;
         });
         if (!removed) return fail(res, 'Rate not found', 404, 'NOT_FOUND');
+        await repriceAfterRateChange();
         return success(res, { id: removed._id, deleted: true });
       } catch (error) { next(error); }
     });

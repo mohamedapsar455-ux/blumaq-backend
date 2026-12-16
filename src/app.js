@@ -17,6 +17,14 @@ const firstPartyOrigins = [
   'https://restored-red-mantis-19.hostingersite.com',
 ];
 
+function parseTrustProxy(value) {
+  const raw = String(value ?? 'true').trim();
+  if (raw === '' || raw === 'true') return true;
+  if (raw === 'false') return false;
+  if (/^\d+$/.test(raw)) return Number(raw);
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
 function createApp(env) {
   const app = express();
   const routeEnv = {
@@ -26,7 +34,9 @@ function createApp(env) {
         ? 'true'
         : 'false',
   };
-  app.set('trust proxy', 1);
+  // Hostinger serves the API through its CDN plus an internal proxy; trusting a single hop made
+  // every visitor share the CDN's IP and one rate-limit bucket. TRUST_PROXY sets the trusted chain.
+  app.set('trust proxy', parseTrustProxy(env.TRUST_PROXY));
   const corsOrigins = (env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
   const origins = [...new Set([env.USER_SITE_URL, env.ADMIN_PANEL_URL, ...firstPartyOrigins, ...corsOrigins].filter(Boolean))];
 
@@ -71,15 +81,17 @@ function createApp(env) {
     })
   );
 
-  app.use(
-    rateLimit({
-      windowMs: 15 * 60 * 1000,
-      max: env.NODE_ENV === 'production' ? 300 : 5000,
-      standardHeaders: true,
-      legacyHeaders: false,
-      message: { success: false, error: { code: 'RATE_LIMIT', message: 'Too many requests' } },
-    })
-  );
+  // Browsing the catalogue fires many GETs per page, so reads get a larger bucket than writes.
+  const isRead = (req) => req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
+  const limiterOptions = {
+    windowMs: 15 * 60 * 1000,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: { code: 'RATE_LIMIT', message: 'Too many requests' } },
+  };
+  const isProd = env.NODE_ENV === 'production';
+  app.use(rateLimit({ ...limiterOptions, max: isProd ? Number(env.RATE_LIMIT_READ_MAX) || 3000 : 20000, skip: (req) => !isRead(req) }));
+  app.use(rateLimit({ ...limiterOptions, max: isProd ? Number(env.RATE_LIMIT_WRITE_MAX) || 300 : 5000, skip: isRead }));
 
   app.use(express.json({ limit: '1mb' }));
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
