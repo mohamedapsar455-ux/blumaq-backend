@@ -10,6 +10,7 @@ const productEnquirySchema = new mongoose.Schema(
     email: { type: String, lowercase: true, trim: true },
     location: String,
     message: { type: String, trim: true },
+    source: { type: String, enum: ['product_enquiry', 'customization'], default: 'product_enquiry', index: true },
     whatsappOptIn: { type: Boolean, default: false },
     status: { type: String, enum: ['new', 'in_progress', 'resolved'], default: 'new' },
     resolvedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'Staff' },

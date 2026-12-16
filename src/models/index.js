@@ -4,6 +4,7 @@ module.exports = {
   User: require('./User'),
   Asset: require('./Asset'),
   Category: require('./Category'),
+  Tag: require('./Tag'),
   Brand: require('./Brand'),
   Product: require('./Product'),
   Order: require('./Order'),

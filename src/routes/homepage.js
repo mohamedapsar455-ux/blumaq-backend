@@ -101,7 +101,7 @@ function createRouter(env) {
         announcement,
         offerPopup: offerPopupSection ? {
           _id: offerPopupSection._id, version: offerPopupSection.__v ?? 0, enabled: offerPopupSection.enabled !== false,
-          image: popupMedia?.image || null, heading: offerPopupSection.heading || '', description: offerPopupSection.description || '',
+          image: popupMedia?.image || null, mobileImage: popupMedia?.mobileImage || null, heading: offerPopupSection.heading || '', description: offerPopupSection.description || '',
           ctaText: offerPopupSection.ctaText || '', ctaLink: offerPopupSection.ctaLink || '', delaySeconds: offerPopupSection.delaySeconds ?? 3,
           startsAt: offerPopupSection.startsAt || null, endsAt: offerPopupSection.endsAt || null,
         } : null,

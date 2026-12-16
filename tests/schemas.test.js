@@ -147,8 +147,8 @@ describe('Schema validation and indexes', () => {
 });
 
 describe('All models load without errors', () => {
-  it('has 37 registered models', () => {
+  it('has 38 registered models', () => {
     const names = Object.keys(require('mongoose').models);
-    expect(names.length).toBe(37);
+    expect(names.length).toBe(38);
   });
 });

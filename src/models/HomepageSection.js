@@ -42,6 +42,8 @@ const homepageSectionSchema = new mongoose.Schema(
       {
         video: { type: mongoose.Schema.Types.ObjectId, ref: 'Asset' },
         poster: { type: mongoose.Schema.Types.ObjectId, ref: 'Asset' },
+        // Set instead of `video` when the reel is an Instagram post shown through Instagram's embed.
+        instagramUrl: { type: String, trim: true, maxlength: 300 },
         caption: String,
         heading: { type: String, trim: true, maxlength: 100 },
         content: { type: String, trim: true, maxlength: 500 },

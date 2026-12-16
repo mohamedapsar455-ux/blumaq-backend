@@ -79,4 +79,27 @@ describe('Phase 5 enquiry admin APIs', () => {
     const unavailable = await request(app).post('/api/enquiries/product').send({ productCode: 'MISSING-1', name: 'Product Lead', phone: '9876543210', email: 'lead@example.test', location: 'Madurai' });
     expect(unavailable.status).toBe(404);
   });
+  it('labels each storefront form and stores appointments for the admin', async () => {
+    const { createRouter, createPublicRouter } = require('../src/routes/phase5-enquiries.js');
+    const { errorHandler } = require('../src/middleware/errorHandler.js');
+    const fresh = express(); fresh.use(express.json()); fresh.use(cookieParser()); fresh.use('/api/admin/enquiries', createRouter(env)); fresh.use('/api/enquiries', createPublicRouter(env)); fresh.use(errorHandler);
+    const person = { name: 'Form Lead', phone: '9876543210', email: 'form@example.test', location: 'Madurai' };
+    await request(fresh).post('/api/enquiries/general').send({ ...person, message: 'Store hours?', source: 'contact' }).expect(201);
+    await request(fresh).post('/api/enquiries/general').send({ ...person, message: 'Custom jewellery request\nRing', source: 'custom_jewellery' }).expect(201);
+    const today = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10);
+    const booked = await request(fresh).post('/api/enquiries/appointment').send({ name: 'Visit Lead', phone: '9876543210', mode: 'virtual', channel: 'Google Meet', date: today, time: '7:30 PM' });
+    expect(booked.status, JSON.stringify(booked.body)).toBe(201);
+    await request(fresh).post('/api/enquiries/appointment').send({ name: 'Past Lead', phone: '9876543210', mode: 'in_store', date: '2020-01-01', time: '11:00 AM' }).expect(400);
+    await request(fresh).post('/api/enquiries/appointment').send({ name: 'Bad Slot', phone: '9876543210', mode: 'in_store', date: today, time: '2:00 AM' }).expect(400);
+
+    const appointments = await request(fresh).get('/api/admin/enquiries/general?source=appointment').set('Cookie', cookie).expect(200);
+    expect(appointments.body.data).toHaveLength(1);
+    expect(appointments.body.data[0]).toMatchObject({ name: 'Visit Lead', source: 'appointment', appointment: { mode: 'virtual', channel: 'Google Meet', date: today, time: '7:30 PM' } });
+    const contact = await request(fresh).get('/api/admin/enquiries/general?source=contact').set('Cookie', cookie).expect(200);
+    expect(contact.body.data.map((row) => row.message)).toEqual(['Store hours?']);
+    const summary = await request(fresh).get('/api/admin/enquiries/summary').set('Cookie', cookie).expect(200);
+    expect(summary.body.data.general.appointment).toEqual({ total: 1, new: 1 });
+    expect(summary.body.data.general.custom_jewellery.total).toBeGreaterThanOrEqual(1);
+    await request(fresh).get('/api/admin/enquiries/general?source=customization').set('Cookie', cookie).expect(400);
+  });
 });

@@ -14,13 +14,15 @@ const Brand = require('../models/Brand');
 const Asset = require('../models/Asset');
 const { buildPriceChartQuote, formulaPricePaise, usesFormula } = require('../services/product-pricing.service');
 const { randomBytes } = require('node:crypto');
+const Tag = require('../models/Tag');
+const { ensureDefaultTags, resolveTagNames } = require('../services/tag.service');
 
 const decimalInput = z.string().regex(/^\d+(\.\d{1,6})?$/, 'Use a plain decimal string with up to six fractional places');
 const productBody = z.object({
   sku: z.string().trim().min(1).max(50).optional(), name: z.string().trim().min(1).max(200),
   pricePaise: z.number().int().min(0).optional(),
   descriptionHtml: z.string().max(20000).optional(), shortDescription: z.string().max(500).optional(),
-  category: z.string().min(1), brand: z.string().optional(), tags: z.array(z.enum(['Bestseller','New','Bridal','Signature','Gift','For Him'])).max(20).optional(),
+  category: z.string().min(1), brand: z.string().optional(), tags: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
   isBridal: z.boolean().optional(), metalLabel: z.string().max(80).optional(), metalColour: z.enum(['yellow','rose','white']).optional(),
   goldKarat: z.number().int().refine((v) => [14,18,22,24].includes(v)).optional(), grossWeightG: decimalInput.optional(), goldWeightG: decimalInput.optional(),
   wastagePercent: z.number().min(0).max(100).optional(), makingChargePerG: decimalInput.optional(),
@@ -361,11 +363,13 @@ function createRouter(env) {
 
   router.get('/admin/options', staffAuth, requirePermission('product.view'), async (_req, res, next) => {
     try {
-      const [categories, brands] = await Promise.all([
+      await ensureDefaultTags();
+      const [categories, brands, tags] = await Promise.all([
         Category.find({ status: 'active', archivedAt: null }).select('name slug').sort({ name: 1, _id: 1 }).lean(),
         Brand.find({ status: 'active' }).select('name slug').sort({ name: 1, _id: 1 }).lean(),
+        Tag.find({ status: 'active', archivedAt: null }).select('name slug').sort({ displayOrder: 1, name: 1, _id: 1 }).lean(),
       ]);
-      return success(res, { categories, brands });
+      return success(res, { categories, brands, tags });
     } catch (err) { next(err); }
   });
 
@@ -421,6 +425,7 @@ function createRouter(env) {
     try {
       const data = req.validated.body;
       await validateProductAssets(data);
+      if (data.tags !== undefined) data.tags = await resolveTagNames(data.tags);
       let product;
       for (let attempt = 0; attempt < 5; attempt++) {
        try { product = await withAuditedMutation(req, { action: 'product.create', entity: 'product' }, async (session) => {
@@ -479,6 +484,7 @@ function createRouter(env) {
       if (!parsed) return;
       const { version, ...data } = parsed;
       await validateProductAssets(data);
+      if (data.tags !== undefined) data.tags = await resolveTagNames(data.tags);
       if (data.descriptionHtml !== undefined) data.descriptionHtml = safeHtml(data.descriptionHtml);
       const product = await withAuditedMutation(req, { action: 'product.update', entity: 'product' }, async (session) => {
         const current = await Product.findOne({ _id: req.params.id, archivedAt: null }).session(session);

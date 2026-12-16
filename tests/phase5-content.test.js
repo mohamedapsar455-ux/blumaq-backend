@@ -282,3 +282,29 @@ it('publishes versioned Our Story copy and public images with protected writes',
   expect((await Asset.findById(image._id)).usage).toHaveLength(0);
   expect((await read()).body.data.images.rings).toBeNull();
 });
+
+it('saves an image-only offer popup with desktop and mobile images and a redirect', async () => {
+  const Asset = mongoose.model('Asset');
+  const [desktop, mobile] = await Asset.create(['popup-desktop', 'popup-mobile'].map(filename => ({
+    fileId: new mongoose.Types.ObjectId(), filename: `${filename}.webp`, mimeType: 'image/webp',
+    assetType: 'banner', size: 64, checksum: `popup-${filename}`,
+  })));
+  const put = (body) => request(app).put('/api/admin/content/offer-popup').set('Cookie', staffCookie).set('X-CSRF-Token', csrfToken).send(body);
+  const current = await request(app).get('/api/admin/content/offer-popup').set('Cookie', staffCookie).expect(200);
+  const version = current.body.data.version;
+
+  const noImage = await put({ version, image: null, mobileImage: null, ctaLink: '/shop', enabled: true });
+  expect(noImage.status).toBe(400);
+  expect(noImage.body.error.message).toMatch(/Upload a popup image/);
+  expect((await put({ version, image: String(desktop._id), ctaLink: '//evil.test', enabled: false })).status).toBe(400);
+
+  const saved = await put({ version, image: String(desktop._id), mobileImage: String(mobile._id), ctaLink: '/category/rings', enabled: true });
+  expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+  expect(saved.body.data).toMatchObject({ enabled: true, ctaLink: '/category/rings', heading: '', startsAt: null, endsAt: null, delaySeconds: 3 });
+
+  const home = await request(app).get('/api/homepage').expect(200);
+  expect(home.body.data.offerPopup).toMatchObject({ enabled: true, ctaLink: '/category/rings' });
+  expect(home.body.data.offerPopup.image).toMatchObject({ _id: String(desktop._id) });
+  expect(home.body.data.offerPopup.mobileImage).toMatchObject({ _id: String(mobile._id) });
+  expect((await Asset.findById(mobile._id)).usage).toEqual([expect.objectContaining({ field: 'media.mobileImage' })]);
+});

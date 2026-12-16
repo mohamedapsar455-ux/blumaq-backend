@@ -49,7 +49,8 @@ const productSchema = new mongoose.Schema(
     shortDescription: String,
     category: { type: mongoose.Schema.Types.ObjectId, ref: 'Category', required: true, index: true },
     brand: { type: mongoose.Schema.Types.ObjectId, ref: 'Brand' },
-    tags: [{ type: String, enum: TAGS }],
+    // Names of admin-managed tags (see models/Tag.js); validated against active tags on save.
+    tags: [{ type: String, trim: true, maxlength: 60 }],
     isBridal: { type: Boolean, default: false },
     metalLabel: String,
     metalColour: { type: String, enum: METAL_COLOURS },

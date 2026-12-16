@@ -19,6 +19,12 @@ const brandVideoUpdate = z.object({ video: objectId, version: z.number().int().m
 const brandVideoFilter = { assetType: 'video', status: 'active', visibility: 'public', mimeType: { $in: ['video/mp4', 'video/webm'] } };
 const reelPosterFilter = { assetType: 'video_thumbnail', status: 'active', visibility: 'public', mimeType: /^image\// };
 const httpsLink = z.url({ protocol: /^https$/ }).max(500);
+// Accepts instagram.com post/reel links (with or without query strings) and stores one canonical form.
+const INSTAGRAM_REEL = /^https:\/\/(?:www\.)?instagram\.com\/(?:[A-Za-z0-9_.]+\/)?(reels?|p|tv)\/([A-Za-z0-9_-]{5,40})\/?(?:[?#].*)?$/;
+const instagramReelUrl = z.string().trim().max(300).regex(INSTAGRAM_REEL).transform((url) => {
+  const [, kind, code] = url.match(INSTAGRAM_REEL);
+  return `https://www.instagram.com/${kind === 'reels' ? 'reel' : kind}/${code}/`;
+});
 const customerContentUpdate = z.object({
   reviewsUrl: httpsLink,
   writeReviewUrl: httpsLink,
@@ -26,7 +32,14 @@ const customerContentUpdate = z.object({
   faq: z.array(z.object({ question: z.string().trim().min(1).max(180), answer: z.string().trim().min(1).max(2000) }).strict()).min(1).max(30),
   reelsHeading: z.string().trim().min(1).max(100).optional(),
   reelsDescription: z.string().trim().max(500).optional(),
-  videos: z.array(z.object({ video: objectId, poster: objectId.optional(), caption: z.string().trim().min(1).max(160), heading: z.string().trim().max(100).optional(), content: z.string().trim().max(500).optional() }).strict()).min(1).max(12),
+  videos: z.array(z.object({
+    video: objectId.optional(),
+    instagramUrl: instagramReelUrl.optional(),
+    poster: objectId.optional(),
+    caption: z.string().trim().min(1).max(160),
+    heading: z.string().trim().max(100).optional(),
+    content: z.string().trim().max(500).optional(),
+  }).strict().refine((reel) => Boolean(reel.video) !== Boolean(reel.instagramUrl), 'Each reel needs either an uploaded video or an Instagram link')).min(1).max(12),
   version: z.number().int().min(0).nullable(),
 }).strict();
 const optionalText = (max) => z.string().trim().max(max).transform(escapeHtml).optional();
@@ -48,15 +61,17 @@ const bannerCreate = z.object(bannerFields).strict();
 const bannerUpdate = z.object({ ...Object.fromEntries(Object.entries(bannerFields).map(([key, value]) => [key, value.optional()])), version: z.number().int().min(0) }).strict();
 const bannerPublicationUpdate = z.object({ published: z.boolean(), version: z.number().int().min(0) }).strict();
 const offerPopupUpdate = z.object({
+  // Image-only popup: desktop (landscape) and mobile (portrait) images plus a redirect link.
   image: objectId.nullable(),
-  heading: z.string().trim().min(1).max(120),
-  description: z.string().trim().max(500),
-  ctaText: z.string().trim().max(80),
+  mobileImage: objectId.nullable().optional().default(null),
+  heading: z.string().trim().max(120).optional().default(''),
+  description: z.string().trim().max(500).optional().default(''),
+  ctaText: z.string().trim().max(80).optional().default(''),
   ctaLink: z.string().trim().max(500),
   enabled: z.boolean(),
-  delaySeconds: z.number().int().min(0).max(3600),
-  startsAt: z.coerce.date().nullable(),
-  endsAt: z.coerce.date().nullable(),
+  delaySeconds: z.number().int().min(0).max(3600).optional().default(3),
+  startsAt: z.coerce.date().nullable().optional().default(null),
+  endsAt: z.coerce.date().nullable().optional().default(null),
   version: z.number().int().min(0).nullable(),
 }).strict();const announcementCreate = z.object({
   text: z.string().trim().min(1).max(200), backgroundColor: colors.optional(), textColor: colors.optional(),
@@ -108,7 +123,66 @@ const slots = {
   brand_video: ['cover'],
 };
 
+// Homepage "Our curated collections" carousel. Until an admin saves a list, the storefront shows these
+// original cards, each using its image from the posters section's fixed slots.
+const LEGACY_COLLECTIONS = [
+  { slot: 'bridal', link: '/shop?tag=Bridal', kicker: 'Bridal', title: 'The wedding vault' },
+  { slot: 'everyday', link: '/category/pendants', kicker: 'Everyday', title: 'Office to evening' },
+  { slot: 'temple', link: '/category/jhumkas', kicker: 'Temple', title: 'Diamond jhumkas' },
+  { slot: 'signature', link: '/shop?tag=Signature', kicker: 'Signature', title: 'Blumaq originals' },
+  { slot: 'hands', link: '/category/rings', kicker: 'Hands', title: 'Rings & bracelets' },
+  { slot: 'gift', link: '/shop?tag=Gift', kicker: 'Gifting', title: 'Little luxuries' },
+  { slot: 'pendants', link: '/category/pendants', kicker: 'Pendants', title: 'Light & lovely' },
+];
+const collectionItem = z.object({
+  image: objectId,
+  kicker: z.string().trim().max(40).default(''),
+  title: z.string().trim().min(1).max(80),
+  link: z.string().trim().max(500).refine(safeLink, 'Use a site path like /shop or an https:// link'),
+}).strict();
+const collectionsUpdate = z.object({ items: z.array(collectionItem).min(1).max(20), version: z.number().int().nonnegative().nullable() }).strict();
+const mediaValue = (media, field) => (media instanceof Map ? media.get(field) : media?.[field]) || null;
+const collectionItems = (doc) => (Array.isArray(doc?.items) && doc.items.length
+  ? doc.items.map(({ image, kicker, title, link }) => ({ image, kicker: kicker || '', title, link }))
+  : LEGACY_COLLECTIONS.map(({ slot, link, kicker, title }) => ({ image: mediaValue(doc?.media, slot), kicker, title, link, slot })));
+
 function registerImages(router, staffAuth, csrf) {
+  router.get('/collections', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
+    try {
+      const doc = await HomepageSection.findOne({ key: 'posters' }).select('media items __v').lean();
+      return success(res, { version: doc ? doc.__v ?? 0 : null, custom: Boolean(doc?.items?.length), items: collectionItems(doc) });
+    } catch (error) { next(error); }
+  });
+
+  router.put('/collections', staffAuth, requirePermission('banner.update'), csrf.session, async (req, res, next) => {
+    try {
+      const { items, version } = collectionsUpdate.parse(req.body);
+      const doc = await withAuditedMutation(req, { action: 'banner.update', entity: 'homepage_section', diff: { fields: ['items'] } }, async session => {
+        const ids = [...new Set(items.map(({ image }) => String(image)))];
+        const found = await Asset.countDocuments({ _id: { $in: ids }, assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// }).session(session);
+        if (found !== ids.length) throw new AppError('Every collection card needs an uploaded image', 400, 'INVALID_ASSET');
+        const current = await HomepageSection.findOne({ key: 'posters' }).session(session);
+        if ((current ? current.__v ?? 0 : null) !== version) throw new AppError('Collections changed; reload before saving', 409, 'VERSION_CONFLICT');
+        const section = current || new HomepageSection({ key: 'posters' });
+        const before = new Set((section.items || []).map((item) => item?.image).filter(Boolean).map(String));
+        section.items = items;
+        section.markModified('items');
+        if (current) section.increment();
+        await section.save({ session });
+        const ref = { model: 'HomepageSection', docId: section._id, field: 'items.image' };
+        const after = new Set(ids);
+        await Asset.updateMany({ _id: { $in: [...before].filter((id) => !after.has(id)) } }, { $pull: { usage: ref } }, { session });
+        await Asset.updateMany({ _id: { $in: ids } }, { $addToSet: { usage: ref } }, { session });
+        return section;
+      });
+      return success(res, { version: doc.__v, items: collectionItems(doc.toObject()) });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Each collection card needs an image, a title (up to 80 characters) and a safe link', 400, 'VALIDATION_ERROR');
+      if (error.name === 'VersionError') return fail(res, 'Collections changed; reload before saving', 409, 'VERSION_CONFLICT');
+      next(error);
+    }
+  });
+
   router.get('/images', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
     try {
       const docs = await HomepageSection.find({ key: { $in: Object.keys(slots) } }).select('key media items __v').lean();
@@ -227,10 +301,10 @@ function createRouter(env) {
       const media = section?.media instanceof Map ? Object.fromEntries(section.media) : section?.media;
       return success(res, section ? {
         _id: section._id, version: section.__v ?? 0, enabled: section.enabled !== false,
-        image: media?.image || null, heading: section.heading || '', description: section.description || '',
+        image: media?.image || null, mobileImage: media?.mobileImage || null, heading: section.heading || '', description: section.description || '',
         ctaText: section.ctaText || '', ctaLink: section.ctaLink || '', delaySeconds: section.delaySeconds ?? 3,
         startsAt: section.startsAt || null, endsAt: section.endsAt || null,
-      } : { _id: null, version: null, enabled: false, image: null, heading: '', description: '', ctaText: '', ctaLink: '', delaySeconds: 3, startsAt: null, endsAt: null });
+      } : { _id: null, version: null, enabled: false, image: null, mobileImage: null, heading: '', description: '', ctaText: '', ctaLink: '', delaySeconds: 3, startsAt: null, endsAt: null });
     } catch (error) { next(error); }
   });
 
@@ -238,29 +312,32 @@ function createRouter(env) {
     try {
       const data = offerPopupUpdate.parse(req.body);
       if (data.startsAt && data.endsAt && data.startsAt >= data.endsAt) throw new AppError('Popup end time must follow its start time', 400, 'VALIDATION_ERROR');
-      if (Boolean(data.ctaText) !== Boolean(data.ctaLink)) throw new AppError('Enter both the offer button label and link, or leave both blank', 400, 'VALIDATION_ERROR');
-      if (data.ctaLink && !safeLink(data.ctaLink)) throw new AppError('Offer button must use a safe HTTPS or same-site link', 400, 'INVALID_LINK');
-      if (data.enabled && !data.heading) throw new AppError('Add a heading before enabling the offer popup', 400, 'VALIDATION_ERROR');
-      const updated = await withAuditedMutation(req, { action: 'offer_popup.update', entity: 'homepage_section', diff: { fields: ['enabled', 'media.image', 'heading', 'description', 'ctaText', 'ctaLink', 'delaySeconds', 'startsAt', 'endsAt'] } }, async (session) => {
-        if (data.image) await validateBannerAssets({ image: data.image }, session);
+      if (data.ctaLink && !safeLink(data.ctaLink)) throw new AppError('Redirect location must be a site path like /shop or a safe https:// link', 400, 'INVALID_LINK');
+      if (data.enabled && !data.image && !data.mobileImage) throw new AppError('Upload a popup image before switching the popup on', 400, 'VALIDATION_ERROR');
+      const updated = await withAuditedMutation(req, { action: 'offer_popup.update', entity: 'homepage_section', diff: { fields: ['enabled', 'media.image', 'media.mobileImage', 'heading', 'description', 'ctaText', 'ctaLink', 'delaySeconds', 'startsAt', 'endsAt'] } }, async (session) => {
+        await validateBannerAssets({ image: data.image, mobileImage: data.mobileImage }, session);
         const current = await HomepageSection.findOne({ key: 'offer_popup' }).session(session);
         if ((current?.__v ?? null) !== data.version) throw new AppError('Offer popup changed; reload before saving', 409, 'VERSION_CONFLICT');
         const section = current || new HomepageSection({ key: 'offer_popup' });
-        const previousImage = section.media?.get('image');
+        const previous = { image: section.media?.get('image'), mobileImage: section.media?.get('mobileImage') };
         section.set({ enabled: data.enabled, heading: data.heading, description: data.description, ctaText: data.ctaText, ctaLink: data.ctaLink, delaySeconds: data.delaySeconds, startsAt: data.startsAt, endsAt: data.endsAt });
         if (!section.media) section.media = new Map();
-        if (data.image) section.media.set('image', data.image);
-        else section.media.delete('image');
+        for (const slot of ['image', 'mobileImage']) {
+          if (data[slot]) section.media.set(slot, data[slot]);
+          else section.media.delete(slot);
+        }
         if (current) section.increment();
         await section.save({ session });
-        const usage = { model: 'HomepageSection', docId: section._id, field: 'media.image' };
-        if (previousImage && String(previousImage) !== String(data.image || '')) await Asset.updateOne({ _id: previousImage }, { $pull: { usage } }, { session });
-        if (data.image) await Asset.updateOne({ _id: data.image }, { $addToSet: { usage } }, { session });
+        for (const slot of ['image', 'mobileImage']) {
+          const usage = { model: 'HomepageSection', docId: section._id, field: `media.${slot}` };
+          if (previous[slot] && String(previous[slot]) !== String(data[slot] || '')) await Asset.updateOne({ _id: previous[slot] }, { $pull: { usage } }, { session });
+          if (data[slot]) await Asset.updateOne({ _id: data[slot] }, { $addToSet: { usage } }, { session });
+        }
         return section;
       });
-      return success(res, { _id: updated._id, version: updated.__v, enabled: updated.enabled, image: updated.media?.get('image') || null, heading: updated.heading, description: updated.description, ctaText: updated.ctaText, ctaLink: updated.ctaLink, delaySeconds: updated.delaySeconds, startsAt: updated.startsAt, endsAt: updated.endsAt });
+      return success(res, { _id: updated._id, version: updated.__v, enabled: updated.enabled, image: updated.media?.get('image') || null, mobileImage: updated.media?.get('mobileImage') || null, heading: updated.heading, description: updated.description, ctaText: updated.ctaText, ctaLink: updated.ctaLink, delaySeconds: updated.delaySeconds, startsAt: updated.startsAt, endsAt: updated.endsAt });
     } catch (error) {
-      if (error instanceof z.ZodError) return fail(res, 'Enter a heading, valid schedule, delay, image, and safe offer link', 400, 'VALIDATION_ERROR');
+      if (error instanceof z.ZodError) return fail(res, 'Choose valid popup images and a safe redirect location', 400, 'VALIDATION_ERROR');
       if (error.code === 11000) return fail(res, 'Offer popup changed; reload before saving', 409, 'VERSION_CONFLICT');
       next(error);
     }
@@ -275,8 +352,10 @@ function createRouter(env) {
       ]);
       const videoIds = new Set(videoAssets.map(({ _id }) => String(_id)));
       const posterIds = new Set(posterAssets.map(({ _id }) => String(_id)));
-      const videos = (section?.videos || reels?.videos || []).filter(({ video }) => videoIds.has(String(video)))
-        .map(({ video, poster, caption, heading, content }) => ({ video, poster: posterIds.has(String(poster)) ? poster : undefined, caption, heading, content }));
+      const videos = (section?.videos || reels?.videos || []).filter(({ video, instagramUrl }) => instagramUrl || videoIds.has(String(video)))
+        .map(({ video, instagramUrl, poster, caption, heading, content }) => (instagramUrl
+          ? { instagramUrl, caption, heading, content }
+          : { video, poster: posterIds.has(String(poster)) ? poster : undefined, caption, heading, content }));
       const { faq, ...links } = customerContentDefaults;
       return success(res, { ...links, ...section?.rule, reelsHeading: section?.reelsHeading || 'Watch the sparkle', reelsDescription: section?.reelsDescription || '', faq: section?.items ?? faq, videos, version: section?.__v ?? null, videoAssets, posterAssets });
     } catch (error) { next(error); }
@@ -320,7 +399,7 @@ function createRouter(env) {
       });
       return success(res, { version: section.__v });
     } catch (error) {
-      if (error instanceof z.ZodError) return fail(res, 'Enter valid HTTPS links, FAQ text, and reel selections', 400, 'VALIDATION_ERROR');
+      if (error instanceof z.ZodError) return fail(res, 'Enter valid HTTPS links, FAQ text, and a video or Instagram reel link for every reel', 400, 'VALIDATION_ERROR');
       if (error.code === 11000) return fail(res, 'Homepage content changed; reload before saving', 409, 'VERSION_CONFLICT');
       next(error);
     }
