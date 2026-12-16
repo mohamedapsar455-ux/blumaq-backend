@@ -52,7 +52,7 @@ function createRouter(env) {
 
   router.get('/', async (_req, res, next) => {
     try {
-      const [sections, banners, announcement, categories, rates, visibleProducts] = await Promise.all([
+      const [sections, banners, announcement, categories, rates, visibleProducts, offerPopupSection] = await Promise.all([
         HomepageSection.find({ enabled: true, key: { $ne: 'our_story' } })
           .populate('videos.video', 'filename mimeType variants checksum size')
           .populate('videos.poster', 'filename mimeType variants checksum')
@@ -80,6 +80,9 @@ function createRouter(env) {
           { $sort: { metal: 1, karat: -1 } },
         ]),
         activeProductFilter(env),
+        HomepageSection.findOne({ key: 'offer_popup' })
+          .populate({ path: 'media.$*', select: 'filename mimeType variants width height assetType', match: { assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// } })
+          .lean(),
       ]);
 
       await applyPublicCategoryStats(categories, env);
@@ -94,6 +97,12 @@ function createRouter(env) {
         // Store-wide Google Maps rating checked on the Madurai listing, independent of featured reviews.
         reviewSummary: { rating: 4.9, checkedOn: '2026-12-14' },
         announcement,
+        offerPopup: offerPopupSection ? {
+          _id: offerPopupSection._id, version: offerPopupSection.__v ?? 0, enabled: offerPopupSection.enabled !== false,
+          image: popupMedia?.image || null, heading: offerPopupSection.heading || '', description: offerPopupSection.description || '',
+          ctaText: offerPopupSection.ctaText || '', ctaLink: offerPopupSection.ctaLink || '', delaySeconds: offerPopupSection.delaySeconds ?? 3,
+          startsAt: offerPopupSection.startsAt || null, endsAt: offerPopupSection.endsAt || null,
+        } : null,
         banners,
         sections: sections.map(flattenMedia),
         categories,

@@ -47,7 +47,18 @@ const bannerFields = {
 const bannerCreate = z.object(bannerFields).strict();
 const bannerUpdate = z.object({ ...Object.fromEntries(Object.entries(bannerFields).map(([key, value]) => [key, value.optional()])), version: z.number().int().min(0) }).strict();
 const bannerPublicationUpdate = z.object({ published: z.boolean(), version: z.number().int().min(0) }).strict();
-const announcementCreate = z.object({
+const offerPopupUpdate = z.object({
+  image: objectId.nullable(),
+  heading: z.string().trim().min(1).max(120),
+  description: z.string().trim().max(500),
+  ctaText: z.string().trim().max(80),
+  ctaLink: z.string().trim().max(500),
+  enabled: z.boolean(),
+  delaySeconds: z.number().int().min(0).max(3600),
+  startsAt: z.coerce.date().nullable(),
+  endsAt: z.coerce.date().nullable(),
+  version: z.number().int().min(0).nullable(),
+}).strict();const announcementCreate = z.object({
   text: z.string().trim().min(1).max(200), backgroundColor: colors.optional(), textColor: colors.optional(),
   status: z.enum(['active', 'inactive']).optional(),
 }).strict();
@@ -208,6 +219,51 @@ function createRouter(env) {
 
   registerImages(router, staffAuth, csrf);
   registerStory(router, staffAuth, csrf);
+  router.get('/offer-popup', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
+    try {
+      const section = await HomepageSection.findOne({ key: 'offer_popup' })
+        .populate({ path: 'media.$*', select: 'filename mimeType variants width height assetType', match: { assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// } })
+        .lean();
+      return success(res, section ? {
+        _id: section._id, version: section.__v ?? 0, enabled: section.enabled !== false,
+        image: media?.image || null, heading: section.heading || '', description: section.description || '',
+        ctaText: section.ctaText || '', ctaLink: section.ctaLink || '', delaySeconds: section.delaySeconds ?? 3,
+        startsAt: section.startsAt || null, endsAt: section.endsAt || null,
+      } : { _id: null, version: null, enabled: false, image: null, heading: '', description: '', ctaText: '', ctaLink: '', delaySeconds: 3, startsAt: null, endsAt: null });
+    } catch (error) { next(error); }
+  });
+
+  router.put('/offer-popup', staffAuth, requirePermission('banner.update'), csrf.session, async (req, res, next) => {
+    try {
+      const data = offerPopupUpdate.parse(req.body);
+      if (data.startsAt && data.endsAt && data.startsAt >= data.endsAt) throw new AppError('Popup end time must follow its start time', 400, 'VALIDATION_ERROR');
+      if (Boolean(data.ctaText) !== Boolean(data.ctaLink)) throw new AppError('Enter both the offer button label and link, or leave both blank', 400, 'VALIDATION_ERROR');
+      if (data.ctaLink && !safeLink(data.ctaLink)) throw new AppError('Offer button must use a safe HTTPS or same-site link', 400, 'INVALID_LINK');
+      if (data.enabled && !data.heading) throw new AppError('Add a heading before enabling the offer popup', 400, 'VALIDATION_ERROR');
+      const updated = await withAuditedMutation(req, { action: 'offer_popup.update', entity: 'homepage_section', diff: { fields: ['enabled', 'media.image', 'heading', 'description', 'ctaText', 'ctaLink', 'delaySeconds', 'startsAt', 'endsAt'] } }, async (session) => {
+        if (data.image) await validateBannerAssets({ image: data.image }, session);
+        const current = await HomepageSection.findOne({ key: 'offer_popup' }).session(session);
+        if ((current?.__v ?? null) !== data.version) throw new AppError('Offer popup changed; reload before saving', 409, 'VERSION_CONFLICT');
+        const section = current || new HomepageSection({ key: 'offer_popup' });
+        const previousImage = section.media?.get('image');
+        section.set({ enabled: data.enabled, heading: data.heading, description: data.description, ctaText: data.ctaText, ctaLink: data.ctaLink, delaySeconds: data.delaySeconds, startsAt: data.startsAt, endsAt: data.endsAt });
+        if (!section.media) section.media = new Map();
+        if (data.image) section.media.set('image', data.image);
+        else section.media.delete('image');
+        if (current) section.increment();
+        await section.save({ session });
+        const usage = { model: 'HomepageSection', docId: section._id, field: 'media.image' };
+        if (previousImage && String(previousImage) !== String(data.image || '')) await Asset.updateOne({ _id: previousImage }, { $pull: { usage } }, { session });
+        if (data.image) await Asset.updateOne({ _id: data.image }, { $addToSet: { usage } }, { session });
+        return section;
+      });
+      return success(res, { _id: updated._id, version: updated.__v, enabled: updated.enabled, image: updated.media?.get('image') || null, heading: updated.heading, description: updated.description, ctaText: updated.ctaText, ctaLink: updated.ctaLink, delaySeconds: updated.delaySeconds, startsAt: updated.startsAt, endsAt: updated.endsAt });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Enter a heading, valid schedule, delay, image, and safe offer link', 400, 'VALIDATION_ERROR');
+      if (error.code === 11000) return fail(res, 'Offer popup changed; reload before saving', 409, 'VERSION_CONFLICT');
+      next(error);
+    }
+  });
   router.get('/customer-sections', staffAuth, requirePermission('banner.view'), async (_req, res, next) => {
     try {
       const [section, reels, videoAssets, posterAssets] = await Promise.all([
