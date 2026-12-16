@@ -221,34 +221,41 @@ function createRouter(env) {
   router.get('/:id{/:variant}', async (req, res, next) => {
     try {
       const variant = req.params.variant || 'original';
-      const { stream, asset, contentType, size } = await assetService.getAssetStream(req.params.id, variant);
+      if (req.headers.range) {
+        const rangeAsset = await Asset.findById(req.params.id);
+        if (!rangeAsset || rangeAsset.status === 'pending_delete') return fail(res, 'Asset not found', 404, 'NOT_FOUND');
+        if (rangeAsset.mimeType.startsWith('video/')) {
+          const asset = rangeAsset;
+          const total = asset.size;
+          const range = parseVideoRange(req.headers.range, total);
+          if (!range) {
+            res.set('Content-Range', `bytes */${total}`);
+            res.set('Accept-Ranges', 'bytes');
+            return res.status(416).end();
+          }
+          const { start, end } = range;
+          const { stream: rangeStream } = await assetService.getAssetRangeStream(asset, start, end);
 
-      if (asset.mimeType.startsWith('video/') && req.headers.range) {
-        const total = asset.size;
-        const range = parseVideoRange(req.headers.range, total);
-        if (!range) {
-          stream.destroy();
-          res.set('Content-Range', `bytes */${total}`);
-          res.set('Accept-Ranges', 'bytes');
-          return res.status(416).end();
+          res.writeHead(206, {
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': end - start + 1,
+            'Content-Type': asset.mimeType,
+            'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+          });
+          rangeStream.on('error', (error) => {
+            if (res.headersSent) return res.destroy(error);
+            return next(error);
+          });
+          return rangeStream.pipe(res);
         }
-        const { start, end } = range;
-
-        stream.destroy();
-        const { stream: rangeStream } = await assetService.getAssetRangeStream(req.params.id, start, end);
-
-        res.writeHead(206, {
-          'Content-Range': `bytes ${start}-${end}/${total}`,
-          'Accept-Ranges': 'bytes',
-          'Content-Length': end - start + 1,
-          'Content-Type': contentType,
-        });
-        return rangeStream.pipe(res);
       }
+
+      const { stream, asset, contentType, size } = await assetService.getAssetStream(req.params.id, variant);
 
       res.set({
         'Content-Type': contentType,
-        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
         ...(asset.mimeType.startsWith('video/') ? { 'Accept-Ranges': 'bytes' } : {}),
       });
       if (size != null) res.set('Content-Length', String(size));

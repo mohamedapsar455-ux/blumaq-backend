@@ -316,7 +316,7 @@ async function getAssetStream(assetId, variant) {
 }
 
 async function getAssetRangeStream(assetId, start, end) {
-  const asset = await Asset.findById(assetId);
+  const asset = assetId && typeof assetId === 'object' && assetId._id ? assetId : await Asset.findById(assetId);
   if (!asset) throw new AppError('Asset not found', 404, 'NOT_FOUND');
 
   const bucket = getBucket();
