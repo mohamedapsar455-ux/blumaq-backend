@@ -11,7 +11,11 @@ function requireStaff(secret, { allowMustChange = false, localAdminAuthBypass = 
     localAdminAuthBypass = false;
   }
   return async (req, res, next) => {
-    if (localAdminAuthBypass) {
+    const remoteAddress = req.socket?.remoteAddress || '';
+    const isLoopback = remoteAddress === '127.0.0.1' || remoteAddress === '::1'
+      || remoteAddress.startsWith('::ffff:127.');
+    const isLocalHost = ['localhost', '127.0.0.1', '[::1]'].includes(req.hostname);
+    if (localAdminAuthBypass && isLoopback && isLocalHost) {
       const localAdminId = '000000000000000000000001';
       req.staff = { sub: localAdminId, role: null, ver: 0, type: 'staff', isSuperAdmin: true, mustChangePassword: false };
       req.staffRecord = { _id: localAdminId, name: 'Local Admin', email: '', phone: null, isSuperAdmin: true, mustChangePassword: false, __v: 0 };

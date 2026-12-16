@@ -13,6 +13,8 @@ const firstPartyOrigins = [
   'https://blumaquser.vercel.app',
   'https://blumaq-usersite.vercel.app',
   'https://blumaq-admin.vercel.app',
+  'https://dear-floralwhite-swan-57.hostingersite.com',
+  'https://restored-red-mantis-19.hostingersite.com',
 ];
 
 function createApp(env) {
