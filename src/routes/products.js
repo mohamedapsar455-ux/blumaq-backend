@@ -24,7 +24,11 @@ const productBody = z.object({
   descriptionHtml: z.string().max(20000).optional(), shortDescription: z.string().max(500).optional(),
   category: z.string().min(1), brand: z.string().optional(), tags: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
   isBridal: z.boolean().optional(), metalLabel: z.string().max(80).optional(), metalColour: z.enum(['yellow','rose','white']).optional(),
-  goldKarat: z.number().int().refine((v) => [14,18,22,24].includes(v)).optional(), grossWeightG: decimalInput.optional(), goldWeightG: decimalInput.optional(),
+  goldKarat: z.number().int().refine((v) => [14,18,22,24].includes(v)).optional(),
+  // Karat variants offered to customers (each priced live from its own gold rate).
+  purityOptions: z.array(z.object({ karat: z.union([z.literal(18), z.literal(22)]), enabled: z.boolean().optional() }).strict()).max(2)
+    .refine((list) => new Set(list.map(({ karat }) => karat)).size === list.length, 'Each karat can be added once').optional(),
+  grossWeightG: decimalInput.optional(), goldWeightG: decimalInput.optional(),
   wastagePercent: z.number().min(0).max(100).optional(), makingChargePerG: decimalInput.optional(),
   goldRatePerG: decimalInput.optional(), goldPricePaise: z.number().int().min(0).optional(), totalGramWeight: decimalInput.optional(),
   diamondCarat: decimalInput.optional(), diamondRatePerCt: decimalInput.optional(), diamondWeightCt: decimalInput.optional(),
@@ -97,10 +101,11 @@ function safePublicProduct(product) {
   if (!product) return product;
   const fields = ['_id','sku','slug','name','descriptionHtml','shortDescription','category','brand','tags','isBridal',
     'metalLabel','metalColour','goldKarat','grossWeightG','goldWeightG','wastagePercent','makingChargePerG','goldPricePaise','totalGramWeight','diamondCarat',
-    'diamondWeightCt','diamondPricePaise','diamondPcs','clarity','color','metalPurity','netWeightG',
+    'diamondWeightCt','diamondPricePaise','diamondPcs','clarity','color','metalPurity','netWeightG','purityOptions',
     'minOrderQty','shippingCostPaise','pricePaise','compareAtPaise','images','thumbnail','youtubeUrl','metaTitle','metaDescription','metaImage'];
   const output = Object.fromEntries(fields.filter((field) => Object.hasOwn(product, field)).map((field) => [field, product[field]]));
   if (output.descriptionHtml) output.descriptionHtml = safeHtml(output.descriptionHtml);
+  if (output.purityOptions) output.purityOptions = output.purityOptions.filter((option) => option.enabled !== false).map(({ karat }) => ({ karat }));
   return output;
 }
 
@@ -311,8 +316,10 @@ function createRouter(env) {
       const product = await Product.findOne({
         $or: [{ slug: req.params.slugOrCode.toLowerCase() }, { sku: req.params.slugOrCode.toUpperCase() }],
         ...await activeProductFilter(env),
-      }).select('goldWeightG grossWeightG netWeightG goldPricePaise diamondWeightCt diamondPricePaise diamondRatePerCt wastagePercent makingChargePerG taxPercent discount compareAtPaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart clarity color goldKarat pricingMode').lean();
+      }).select('goldWeightG grossWeightG netWeightG goldPricePaise diamondWeightCt diamondPricePaise diamondRatePerCt wastagePercent makingChargePerG taxPercent discount compareAtPaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart clarity color goldKarat purityOptions pricingMode').lean();
       if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
+      const offered = (product.purityOptions || []).filter((option) => option.enabled !== false).map(({ karat }) => karat);
+      if (offered.length && !offered.includes(input.data.karat)) return fail(res, `This product is not available in ${input.data.karat} KT`, 400, 'INVALID_KARAT');
       return success(res, await buildPriceChartQuote(product, input.data.karat));
     } catch (error) { next(error); }
   });
