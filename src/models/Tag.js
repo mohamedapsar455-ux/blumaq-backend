@@ -11,6 +11,8 @@ const tagSchema = new mongoose.Schema(
     bannerImage: { type: mongoose.Schema.Types.ObjectId, ref: 'Asset' },
     homeImage: { type: mongoose.Schema.Types.ObjectId, ref: 'Asset' },
     showOnHome: { type: Boolean, default: true },
+    // Listed in the site header and shop chips, like a category.
+    showInNav: { type: Boolean, default: false },
     displayOrder: { type: Number, default: 0 },
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     archivedAt: Date,

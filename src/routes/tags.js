@@ -22,6 +22,7 @@ const tagFields = {
   bannerImage: objectId.nullable(),
   homeImage: objectId.nullable(),
   showOnHome: z.boolean(),
+  showInNav: z.boolean(),
   displayOrder: z.number().int().min(0).max(100000),
   status: z.enum(['active', 'inactive']),
 };
@@ -88,7 +89,7 @@ function createRouter(env) {
     try {
       await ensureDefaultTags();
       const tags = await Tag.find({ status: 'active', archivedAt: null })
-        .select('name slug description bannerImage homeImage showOnHome displayOrder')
+        .select('name slug description bannerImage homeImage showOnHome showInNav displayOrder')
         .populate('bannerImage', imagePopulate).populate('homeImage', imagePopulate)
         .sort({ displayOrder: 1, name: 1, _id: 1 }).lean();
       const visible = await activeProductFilter(env);
@@ -102,7 +103,7 @@ function createRouter(env) {
     try {
       await ensureDefaultTags();
       const tags = await Tag.find({ archivedAt: null })
-        .select('name slug description bannerImage homeImage showOnHome displayOrder status __v')
+        .select('name slug description bannerImage homeImage showOnHome showInNav displayOrder status __v')
         .populate('bannerImage', imagePopulate).populate('homeImage', imagePopulate)
         .sort({ displayOrder: 1, name: 1, _id: 1 }).lean();
       const counts = await Promise.all(tags.map(({ name }) => Product.countDocuments({ archivedAt: null, ...tagMatch(name) })));
