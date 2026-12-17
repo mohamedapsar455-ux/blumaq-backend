@@ -70,8 +70,10 @@ async function formulaQuote(product, karat) {
   const rows = [
     { component: `${karat} KT gold · ${plainDecimal(net)} g`, kind: 'gold', weightG: plainDecimal(net) },
     // Gold value N = (rate + M) × G, shown as rate × G (gold row) plus M × G (VA row).
-    { component: `VA charges (wastage ${wastagePercent}% + making ₹${makingPerG.toLocaleString('en-IN')}/g)`, kind: 'charge', valuePaise: rupeesToPaise(valueAdded * net) },
-    ...(carats > 0 ? [{ component: `Diamond · ${plainDecimal(carats)} ct${diamond.quality ? ` ${diamond.quality}` : ''}`, kind: 'charge', valuePaise: rupeesToPaise(carats * diamond.ratePerCt) }] : []),
+    { component: 'VA charges', kind: 'charge', valuePaise: rupeesToPaise(valueAdded * net),
+      rateLabel: `Wastage ${wastagePercent}% + making ₹${makingPerG.toLocaleString('en-IN')}/g`, weightLabel: `${plainDecimal(net)} g` },
+    ...(carats > 0 ? [{ component: `Diamond${diamond.quality ? ` (${diamond.quality})` : ''}`, kind: 'charge', valuePaise: rupeesToPaise(carats * diamond.ratePerCt),
+      rateLabel: `₹${diamond.ratePerCt.toLocaleString('en-IN')}/ct`, weightLabel: `${plainDecimal(carats)} ct` }] : []),
     ...(product.huidChargesPaise > 0 ? [{ component: 'HUID Hallmark Charges', kind: 'charge', valuePaise: product.huidChargesPaise }] : []),
     ...(product.certificationChargesPaise > 0 ? [{ component: 'Certification Charges', kind: 'charge', valuePaise: product.certificationChargesPaise }] : []),
   ];
@@ -88,7 +90,7 @@ async function formulaQuote(product, karat) {
   calculated.originalPricePaise = product.compareAtPaise > calculated.grandTotalPaise ? product.compareAtPaise : Math.max(undiscounted, calculated.grandTotalPaise);
   return {
     karat, currency: 'INR', ratePerG: gold.ratePerG, rateEffectiveFrom: gold.effectiveFrom,
-    netWeightG: net, diamondRatePerCt: diamond?.ratePerCt ?? null, ...calculated,
+    netWeightG: net, grossWeightG: num(product.grossWeightG), diamondRatePerCt: diamond?.ratePerCt ?? null, ...calculated,
   };
 }
 

@@ -24,7 +24,9 @@ function calculatePriceChartRows(configuredRows, ratePerG, { taxPercent = 3 } = 
       : Number.isSafeInteger(row.valuePaise) ? row.valuePaise : 0;
     subtotalPaise += row.kind === 'discount' ? -valuePaise : valuePaise;
     if (!Number.isSafeInteger(subtotalPaise)) throw new AppError('Price chart total exceeds the supported amount', 422, 'PRICE_CHART_TOTAL_TOO_LARGE');
-    return { component: row.component, kind: row.kind, ratePerG: row.kind === 'gold' ? Number(ratePerG) : null, weightG, valuePaise };
+    // rateLabel / weightLabel are optional display text for non-gold rows (e.g. "₹75,000/ct", "0.93 ct").
+    return { component: row.component, kind: row.kind, ratePerG: row.kind === 'gold' ? Number(ratePerG) : null, weightG, valuePaise,
+      ...(row.rateLabel ? { rateLabel: row.rateLabel } : {}), ...(row.weightLabel ? { weightLabel: row.weightLabel } : {}) };
   });
   subtotalPaise = Math.max(0, subtotalPaise);
   const gstPercentValue = Number(taxPercent);
