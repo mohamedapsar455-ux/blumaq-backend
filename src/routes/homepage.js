@@ -11,6 +11,7 @@ const Announcement = require('../models/Announcement');
 const Category = require('../models/Category');
 const Product = require('../models/Product');
 const MetalRate = require('../models/MetalRate');
+const DiamondRate = require('../models/DiamondRate');
 const customerReviews = require('../config/customer-reviews.json');
 const { success } = require('../utils/response');
 
@@ -52,7 +53,7 @@ function createRouter(env) {
 
   router.get('/', async (_req, res, next) => {
     try {
-      const [sections, banners, announcement, categories, rates, visibleProducts, offerPopupSection] = await Promise.all([
+      const [sections, banners, announcement, categories, rates, visibleProducts, offerPopupSection, diamondRates] = await Promise.all([
         HomepageSection.find({ enabled: true, key: { $ne: 'our_story' } })
           .populate('videos.video', 'filename mimeType variants checksum size')
           .populate('videos.poster', 'filename mimeType variants checksum')
@@ -83,6 +84,14 @@ function createRouter(env) {
         HomepageSection.findOne({ key: 'offer_popup' })
           .populate({ path: 'media.$*', select: 'filename mimeType variants width height checksum assetType', match: { assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// } })
           .lean(),
+        // Latest rate per diamond quality already in effect; public fields only.
+        DiamondRate.aggregate([
+          { $match: { effectiveFrom: { $lte: new Date() } } },
+          { $sort: { quality: 1, effectiveFrom: -1 } },
+          { $group: { _id: '$quality', rate: { $first: '$$ROOT' } } },
+          { $project: { _id: 0, quality: '$rate.quality', ratePerCt: '$rate.ratePerCt', effectiveFrom: '$rate.effectiveFrom' } },
+          { $sort: { quality: 1 } },
+        ]),
       ]);
 
       await applyPublicCategoryStats(categories, env);
@@ -109,6 +118,7 @@ function createRouter(env) {
         sections: sections.map(flattenMedia),
         categories,
         rates,
+        diamondRates,
         trending,
       });
     } catch (err) { next(err); }
