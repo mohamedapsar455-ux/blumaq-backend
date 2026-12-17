@@ -12,6 +12,7 @@ const Wishlist = require('../models/Wishlist');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
 const { success, created, fail, paginated } = require('../utils/response');
+const { buildPriceChartQuote } = require('../services/product-pricing.service');
 
 const publicProduct = { status: 'published', isActive: true, archivedAt: null, verification: 'verified', priceVerification: 'verified', pricePaise: { $gt: 0 } };
 const addressSchema = z.object({ label: z.string().trim().max(40).optional(), name: z.string().trim().min(1).max(120), phone: z.string().trim().min(7).max(30), line1: z.string().trim().min(1).max(200), line2: z.string().trim().max(200).optional(), city: z.string().trim().min(1).max(100), state: z.string().trim().min(1).max(100), pincode: z.string().trim().min(3).max(20), country: z.string().trim().min(1).max(80).default('India'), isDefault: z.boolean().optional() }).strict();
@@ -34,7 +35,9 @@ function cartOptionError(item, product) {
     if (configured.length) {
       const karat = karatOf(item.purity);
       if (!karat || !configured.some((option) => option.enabled !== false && option.karat === karat)) return 'Cart contains an unsupported purity';
-    } else if (product.goldKarat && karatOf(item.purity) !== product.goldKarat) return 'Cart contains an unsupported purity';
+    // No purity list in Admin: like the product page and GET /products/:code/price-chart, allow 18 KT and 22 KT.
+    } else if (![18, 22].includes(karatOf(item.purity))) return 'Cart contains an unsupported purity';
+
   }
   if (item.colour) {
     const configured = (product.metalColourOptions?.length ? product.metalColourOptions : product.metalColour ? [product.metalColour] : []).map(colourOf);
@@ -235,6 +238,35 @@ function createRouter(env) {
       if (optionError) return fail(res, optionError, 400, 'INVALID_PRODUCT_OPTION');
       const saved = await Cart.findOneAndUpdate(owner, { $set: { items: values, expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000) } }, { upsert: true, returnDocument: 'after', runValidators: true }).populate({ path: 'items.product', select: 'sku slug name pricePaise compareAtPaise thumbnail images' });
       return success(res, saved);
+    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid cart', 400, 'VALIDATION_ERROR'); next(error); }
+  });
+  // Server-side cart total. Prices each line for its chosen karat with the same quote as the product page
+  // (GST included); client prices are never used. Stateless, so it needs no login or cart cookie.
+  const QUOTE_FIELDS = 'goldWeightG grossWeightG netWeightG goldPricePaise diamondWeightCt diamondPricePaise diamondRatePerCt wastagePercent makingChargePerG taxPercent discount compareAtPaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart clarity color goldKarat purityOptions pricingMode metalColour metalColourOptions diamondQualityOptions sizeOptions category';
+  router.post('/cart/quote', async (req, res, next) => {
+    try {
+      const items = z.array(cartItemSchema).min(1).max(50).parse(req.body?.items);
+      const ids = [...new Set(items.map((item) => item.product))];
+      const products = await Product.find({ _id: { $in: ids }, ...publicProduct }).select(QUOTE_FIELDS).populate('category', 'sizeOptions').lean();
+      const byId = new Map(products.map((product) => [String(product._id), product]));
+      const lines = [];
+      for (const item of items) {
+        const product = byId.get(item.product);
+        if (!product) return fail(res, 'Cart contains an unavailable product', 400, 'INVALID_PRODUCT');
+        const optionError = cartOptionError(item, product);
+        if (optionError) return fail(res, optionError, 400, 'INVALID_PRODUCT_OPTION');
+        const chosen = karatOf(item.purity);
+        const karat = [18, 22].includes(chosen) ? chosen : (product.goldKarat || 18);
+        let unitPricePaise;
+        try { unitPricePaise = (await buildPriceChartQuote(product, karat)).grandTotalPaise; }
+        catch { unitPricePaise = null; }
+        // Without a live chart, the verified stored price is only valid for the product's own karat.
+        if (!(unitPricePaise > 0)) unitPricePaise = !chosen || chosen === product.goldKarat ? product.pricePaise : null;
+        if (!(unitPricePaise > 0)) return fail(res, `A price is not available for ${karat} KT on this product yet`, 409, 'PRICE_UNAVAILABLE');
+        lines.push({ product: item.product, purity: item.purity || null, qty: item.qty, unitPricePaise, lineTotalPaise: unitPricePaise * item.qty });
+      }
+      const subtotalPaise = lines.reduce((sum, line) => sum + line.lineTotalPaise, 0);
+      return success(res, { currency: 'INR', items: lines, subtotalPaise, deliveryPaise: 0, taxIncluded: true, totalPaise: subtotalPaise });
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid cart', 400, 'VALIDATION_ERROR'); next(error); }
   });
   router.post('/cart/merge', customerAuth, async (req, res, next) => {
