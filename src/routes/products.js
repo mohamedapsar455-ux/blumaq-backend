@@ -445,7 +445,7 @@ function createRouter(env) {
         if (values.grossWeightG != null) {
           const net = Number(values.grossWeightG) - Number(values.diamondWeightCt || 0) / 5;
           if (!(net > 0)) throw new AppError('Gross weight must exceed diamond weight converted to grams', 400, 'PRICE_WEIGHT_INVALID');
-          values.netWeightG = String(net); values.goldWeightG = String(net);
+          values.netWeightG = Number(net.toFixed(6)).toString(); values.goldWeightG = values.netWeightG;
         }
         if (data.priceOverridePaise !== undefined) values.pricingMode = 'override';
         // Formula products are priced automatically from the current admin gold and diamond rates.
@@ -523,10 +523,12 @@ function createRouter(env) {
         if (current.grossWeightG != null && (data.grossWeightG !== undefined || data.diamondWeightCt !== undefined)) {
           const net = Number(current.grossWeightG.toString()) - Number(current.diamondWeightCt?.toString() || 0) / 5;
           if (!(net > 0)) throw new AppError('Gross weight must exceed diamond weight converted to grams', 400, 'PRICE_WEIGHT_INVALID');
-          current.netWeightG = String(net); current.goldWeightG = String(net);
+          current.netWeightG = Number(net.toFixed(6)).toString(); current.goldWeightG = current.netWeightG;
         }
         if (usesFormula(current)) { current.pricePaise = await formulaPricePaise(current.toObject()); current.priceComputedAt = new Date(); }
-        current.__v += 1; await current.save({ session }); return current;
+        // Let Mongoose bump __v: editing arrays (tags, images, chart rows) makes it check the version itself,
+        // and a hand-incremented __v would then match no document (VersionError → HTTP 500).
+        current.increment(); await current.save({ session }); return current;
       });
       if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
       return success(res, product);
