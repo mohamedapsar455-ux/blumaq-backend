@@ -285,7 +285,52 @@ function createRouter(env) {
     }
   });
 
+  // One-step publish: saves the text (creating the page if needed) and makes it live on the website.
+  router.put('/pages/:type/publish', staffAuth, requirePermission('page.publish'), csrf.session, async (req, res, next) => {
+    try {
+      if (!PAGE_TYPES.includes(req.params.type)) throw new AppError('Invalid policy page type', 400, 'INVALID_PAGE_TYPE');
+      const data = pagePublish.parse(req.body);
+      const published = await withAuditedMutation(req, { action: 'page.publish', entity: 'page', diff: { fields: ['contentHtml', 'status'] } }, async (session) => {
+        let current = await Page.findOne({ type: req.params.type }).session(session);
+        if (current && data.version != null && current.__v !== data.version) throw new AppError('Policy page changed; reload before publishing', 409, 'VERSION_CONFLICT');
+        if (!current) current = new Page({ type: req.params.type, versions: [] });
+        else {
+          current.versions.push({ contentHtml: current.contentHtml || '', savedAt: new Date(), savedBy: req.staffRecord._id });
+          if (current.versions.length > 30) current.versions.splice(0, current.versions.length - 30);
+          current.__v += 1;
+        }
+        current.contentHtml = encodeText(data.contentHtml);
+        current.status = 'published';
+        current.approved = true;
+        current.publishedAt = new Date();
+        await current.save({ session });
+        return current;
+      });
+      return success(res, published);
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Write the policy text before publishing (up to 100,000 characters)', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
   return router;
 }
 
-module.exports = { createRouter, makeSlug, encodeText };
+const decodeText = (value) => String(value || '').replace(/&(amp|lt|gt|quot|#39);/g, (_, code) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[code]);
+
+// Public, read-only: the published text of one policy page for the website.
+function createPublicPagesRouter() {
+  const router = express.Router();
+  router.get('/:type', async (req, res, next) => {
+    try {
+      if (!PAGE_TYPES.includes(req.params.type)) return fail(res, 'Policy page not found', 404, 'NOT_FOUND');
+      const doc = await Page.findOne({ type: req.params.type, status: 'published' }).select('type contentHtml publishedAt updatedAt').lean();
+      if (!doc) return fail(res, 'Policy page not published', 404, 'NOT_FOUND');
+      res.set('Cache-Control', 'public, max-age=60');
+      return success(res, { type: doc.type, content: decodeText(doc.contentHtml), updatedAt: doc.publishedAt || doc.updatedAt });
+    } catch (error) { next(error); }
+  });
+  return router;
+}
+
+module.exports = { createRouter, createPublicPagesRouter, makeSlug, encodeText };
