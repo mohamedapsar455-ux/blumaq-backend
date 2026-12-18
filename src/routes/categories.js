@@ -143,6 +143,15 @@ function createRouter(env) {
         .populate('lifestyleImage', 'filename mimeType variants checksum')
         .sort({ displayOrder: 1, name: 1, _id: 1 })
         .lean();
+      // Header hover panels show featured products. When Admin has not picked any for a category,
+      // show its newest visible products (with an image) so the panel is never empty.
+      await Promise.all(docs.map(async (doc) => {
+        doc.featuredProducts = (doc.featuredProducts || []).filter(Boolean);
+        if (doc.featuredProducts.length) return;
+        doc.featuredProducts = await Product.find({ ...visibleProducts, category: doc._id, thumbnail: { $ne: null } })
+          .select('name slug thumbnail').populate('thumbnail', 'filename checksum')
+          .sort({ createdAt: -1, _id: -1 }).limit(4).lean();
+      }));
       await applyPublicCategoryStats(docs, env);
       return success(res, docs);
     } catch (err) { next(err); }

@@ -127,6 +127,19 @@ function createRouter(env) {
 
   const visibleProducts = publicProductFilter(env);
 
+  // Shop "Metal" filter by gold purity (18KT / 22KT), matching what a customer can order: Admin's purity
+  // list when set, otherwise both karats (as on the product page and in the cart).
+  const KARAT_FILTERS = { '18KT': 18, '22KT': 22 };
+  const karatMatch = (karat) => ({ $or: [
+    { purityOptions: { $elemMatch: { karat, enabled: { $ne: false } } } },
+    { purityOptions: { $not: { $elemMatch: { enabled: { $ne: false } } } } },
+  ] });
+  const metalSelection = (values) => {
+    const karats = values.map((value) => KARAT_FILTERS[value.replace(/\s+/g, '').toUpperCase()]).filter(Boolean);
+    const labels = values.filter((value) => !KARAT_FILTERS[value.replace(/\s+/g, '').toUpperCase()]); // legacy ?metal=22K Gold links
+    return { $or: [...[...new Set(karats)].map(karatMatch), ...(labels.length ? [{ metalLabel: { $in: labels } }] : [])] };
+  };
+
   // ---- Public: list products ----
   const listSchema = z.object({
     query: z.object({
@@ -159,7 +172,7 @@ function createRouter(env) {
       } else if (tag.length) {
         filter.tags = { $in: tag };
       }
-      if (metal.length) filter.metalLabel = { $in: metal };
+      if (metal.length) selections.push(metalSelection(metal));
       const ranges = price.filter((key) => Object.hasOwn(PRICE_RANGES, key));
       if (ranges.length) {
         selections.push({ $or: ranges.map((key) => ({ pricePaise: PRICE_RANGES[key] })) });
@@ -261,7 +274,8 @@ function createRouter(env) {
         { $match: await activeProductFilter(env) },
         { $facet: {
           ...priceFacets,
-          metal: [{ $group: { _id: '$metalLabel', count: { $sum: 1 } } }],
+          karat18: [{ $match: karatMatch(18) }, { $count: 'count' }],
+          karat22: [{ $match: karatMatch(22) }, { $count: 'count' }],
           tag: [{ $project: { tags: { $setUnion: [
             { $ifNull: ['$tags', []] }, { $cond: ['$isBridal', ['Bridal'], []] },
           ] } } },
@@ -271,7 +285,7 @@ function createRouter(env) {
       const counts = (items) => Object.fromEntries(items.map(({ _id, count }) => [_id, count]));
       return success(res, {
         price: Object.fromEntries(Object.keys(PRICE_RANGES).map((key) => [key, facets[key][0]?.count ?? 0])),
-        metal: counts(facets.metal),
+        metal: { '18KT': facets.karat18[0]?.count ?? 0, '22KT': facets.karat22[0]?.count ?? 0 },
         tag: counts(facets.tag),
       });
     } catch (err) { next(err); }
