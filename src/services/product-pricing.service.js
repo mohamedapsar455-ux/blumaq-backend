@@ -1,7 +1,7 @@
 // Jewellery price formula (confirmed with the business, Dec 2026):
 //   Net weight (G)  = Gross weight (F) − Diamond carats (H) / 5
 //   Wastage (K)     = G × wastage% (grams of gold), valued at the gold rate
-//   Making (L)      = making ₹/g × G   (₹1,500/g by default; nose pins ₹2,500/g)
+//   Making (L)      = making ₹/g × G   (₹1,500/g by default); nose pins: a flat ₹2,500, not by weight
 //   VA (M)          = K + L                (a rupee amount, added once)
 //   Gold value (N)  = gold rate × G + M
 // The original spreadsheet used N = (gold rate + M) × G, which multiplied VA by the weight twice; that was dropped.
@@ -18,10 +18,11 @@ const { calculatePriceChartRows, fallbackPriceChart } = require('./price-chart.s
 
 const DEFAULT_WASTAGE_PERCENT = 15;
 const DEFAULT_MAKING_PER_G = 1500;
-// Nose pins carry a higher making charge. It applies when a nose pin has no making charge of its own or
-// still has the standard ₹1,500; a nose pin given any other making charge keeps it. Other categories are unchanged.
+// Nose pins pay a flat ₹2,500 making charge instead of making ₹/g × net weight. It applies when a nose pin has
+// no making rate of its own or still has the standard ₹1,500/g; a nose pin given any other rate keeps the
+// per-gram formula. Other categories are unchanged.
 const NOSE_PIN_SLUG = 'nosepins';
-const NOSE_PIN_MAKING_PER_G = 2500;
+const NOSE_PIN_MAKING_FLAT = 2500;
 const DEFAULT_DIAMOND_QUALITY = 'EF-VVS';
 
 const num = (value) => (value == null || value === '' ? null : Number(value.toString()));
@@ -59,10 +60,14 @@ async function isNosePin(category) {
   return Boolean(nosePinCategoryId) && String(category._id || category) === nosePinCategoryId;
 }
 
-async function makingRateFor(product) {
+// Making charge in rupees and how the price breakdown describes it.
+async function makingChargeFor(product, net) {
   const own = num(product.makingChargePerG);
-  if ((own == null || own === DEFAULT_MAKING_PER_G) && await isNosePin(product.category)) return NOSE_PIN_MAKING_PER_G;
-  return own ?? DEFAULT_MAKING_PER_G;
+  if ((own == null || own === DEFAULT_MAKING_PER_G) && await isNosePin(product.category)) {
+    return { amount: NOSE_PIN_MAKING_FLAT, label: `making ₹${NOSE_PIN_MAKING_FLAT.toLocaleString('en-IN')} (flat)` };
+  }
+  const perG = own ?? DEFAULT_MAKING_PER_G;
+  return { amount: perG * net, label: `making ₹${perG.toLocaleString('en-IN')}/g` };
 }
 
 function netWeightOf(product) {
@@ -79,10 +84,10 @@ async function formulaQuote(product, karat) {
   const rate = Number(gold.ratePerG);
   const { net, carats } = netWeightOf(product);
   const wastagePercent = num(product.wastagePercent) ?? DEFAULT_WASTAGE_PERCENT;
-  const makingPerG = await makingRateFor(product);
+  const makingCharge = await makingChargeFor(product, net);
 
   const wastage = net * wastagePercent / 100 * rate; // K
-  const making = makingPerG * net; // L
+  const making = makingCharge.amount; // L
   const valueAdded = wastage + making; // M
   const diamond = carats > 0 ? await currentDiamondRate(product) : null;
   if (carats > 0 && !diamond) throw new AppError('No diamond rate is configured', 409, 'DIAMOND_RATE_UNAVAILABLE');
@@ -91,7 +96,7 @@ async function formulaQuote(product, karat) {
     { component: `${karat} KT gold · ${plainDecimal(net)} g`, kind: 'gold', weightG: plainDecimal(net) },
     // Gold value N = rate × G + M, shown as rate × G (gold row) plus M (VA row).
     { component: 'VA charges', kind: 'charge', valuePaise: rupeesToPaise(valueAdded),
-      rateLabel: `Wastage ${wastagePercent}% + making ₹${makingPerG.toLocaleString('en-IN')}/g`, weightLabel: `${plainDecimal(net)} g` },
+      rateLabel: `Wastage ${wastagePercent}% + ${makingCharge.label}`, weightLabel: `${plainDecimal(net)} g` },
     ...(carats > 0 ? [{ component: `Diamond${diamond.quality ? ` (${diamond.quality})` : ''}`, kind: 'charge', valuePaise: rupeesToPaise(carats * diamond.ratePerCt),
       rateLabel: `₹${diamond.ratePerCt.toLocaleString('en-IN')}/ct`, weightLabel: `${plainDecimal(carats)} ct` }] : []),
     ...(product.huidChargesPaise > 0 ? [{ component: 'HUID Hallmark Charges', kind: 'charge', valuePaise: product.huidChargesPaise }] : []),
@@ -158,6 +163,6 @@ async function repriceFormulaProducts() {
 }
 
 module.exports = {
-  DEFAULT_WASTAGE_PERCENT, DEFAULT_MAKING_PER_G, NOSE_PIN_MAKING_PER_G,
+  DEFAULT_WASTAGE_PERCENT, DEFAULT_MAKING_PER_G, NOSE_PIN_MAKING_FLAT,
   buildPriceChartQuote, formulaQuote, formulaPricePaise, repriceFormulaProducts, usesFormula,
 };

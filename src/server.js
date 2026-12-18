@@ -5,6 +5,7 @@ const { connectDB } = require('./config/database');
 const { createApp } = require('./app');
 const { logger } = require('./utils/logger');
 const { repriceFormulaProducts } = require('./services/product-pricing.service');
+const { importLegacyBlogs } = require('./services/legacy-blogs.service');
 
 // Listing prices are stored on each product. Recalculate them from the formula when the server starts
 // (so a deploy with a pricing change takes effect at once) and every 15 minutes, which also picks up
@@ -34,6 +35,10 @@ async function start() {
       .then(() => {
         logger.info('Database connection ready');
         repriceStoredPrices('startup');
+        // Adds the previous website's blog posts once; posts already imported are skipped.
+        importLegacyBlogs()
+          .then((result) => { if (result.imported || result.failed.length) logger.info({ ...result, failed: result.failed.length }, 'Imported legacy blog posts'); })
+          .catch((error) => logger.error({ err: error.message }, 'Importing legacy blog posts failed'));
         setInterval(() => repriceStoredPrices('schedule'), REPRICE_EVERY_MS).unref();
       })
       .catch((error) => {
