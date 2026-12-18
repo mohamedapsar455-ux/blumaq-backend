@@ -30,6 +30,7 @@ const blogUpdate = z.object({
 }).strict();
 const pageCreate = z.object({ type: z.enum(PAGE_TYPES), contentHtml: z.string().max(100_000).default('') }).strict();
 const pageUpdate = z.object({ contentHtml: z.string().max(100_000), version: z.number().int().min(0) }).strict();
+const pagePublish = z.object({ contentHtml: z.string().trim().min(1).max(100_000), version: z.number().int().min(0).nullable().optional() }).strict();
 const safeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // These content fields are rendered through HTML sinks in some storefronts.

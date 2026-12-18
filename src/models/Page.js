@@ -8,6 +8,7 @@ const pageSchema = new mongoose.Schema(
     contentHtml: String,
     status: { type: String, enum: ['draft', 'published'], default: 'draft' },
     approved: { type: Boolean, default: false },
+    publishedAt: Date,
     versions: [
       {
         contentHtml: String,

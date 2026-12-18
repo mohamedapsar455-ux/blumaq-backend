@@ -10,7 +10,7 @@ const { createRouter: ratesRouter } = require('./rates');
 const { createRouter: phase5CommerceRouter } = require('./phase5-commerce');
 const { createRouter: phase5ContentRouter } = require('./phase5-content');
 const { createRouter: phase5CouponsRouter } = require('./phase5-coupons');
-const { createRouter: phase5EditorialRouter } = require('./phase5-editorial');
+const { createRouter: phase5EditorialRouter, createPublicPagesRouter } = require('./phase5-editorial');
 const { createRouter: customerRouter } = require('./customer');
 const { createRouter: enquiriesRouter, createPublicRouter: publicEnquiriesRouter } = require('./phase5-enquiries');
 const { createRouter: staffManagementRouter } = require('./staff-management');
@@ -30,6 +30,7 @@ function mountRoutes(app, env) {
   app.use('/api/admin/content', phase5ContentRouter(env));
   app.use('/api/admin/coupons', phase5CouponsRouter(env));
   app.use('/api/admin/editorial', phase5EditorialRouter(env));
+  app.use('/api/pages', createPublicPagesRouter(env));
   app.use('/api/customer', customerRouter(env));
   app.use('/api/admin/enquiries', enquiriesRouter(env));
   app.use('/api/enquiries', publicEnquiriesRouter(env));
