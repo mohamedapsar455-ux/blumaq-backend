@@ -1,9 +1,10 @@
-// Jewellery price formula (from "New Photoshoot Excell Updated.xlsx", confirmed with the business):
+// Jewellery price formula (confirmed with the business, Dec 2026):
 //   Net weight (G)  = Gross weight (F) − Diamond carats (H) / 5
-//   Wastage (K)     = G × wastage% × gold rate
+//   Wastage (K)     = G × wastage% (grams of gold), valued at the gold rate
 //   Making (L)      = making ₹/g × G
-//   VA (M)          = K + L
-//   Gold value (N)  = (gold rate + M) × G
+//   VA (M)          = K + L                (a rupee amount, added once)
+//   Gold value (N)  = gold rate × G + M
+// The original spreadsheet used N = (gold rate + M) × G, which multiplied VA by the weight twice; that was dropped.
 //   Diamond (P)     = diamond rate ₹/ct × H
 //   Taxable (Q)     = N + P (+ HUID / certification − discount)
 //   GST (T)         = Q × tax%            Total (U) = Q + T
@@ -69,8 +70,8 @@ async function formulaQuote(product, karat) {
 
   const rows = [
     { component: `${karat} KT gold · ${plainDecimal(net)} g`, kind: 'gold', weightG: plainDecimal(net) },
-    // Gold value N = (rate + M) × G, shown as rate × G (gold row) plus M × G (VA row).
-    { component: 'VA charges', kind: 'charge', valuePaise: rupeesToPaise(valueAdded * net),
+    // Gold value N = rate × G + M, shown as rate × G (gold row) plus M (VA row).
+    { component: 'VA charges', kind: 'charge', valuePaise: rupeesToPaise(valueAdded),
       rateLabel: `Wastage ${wastagePercent}% + making ₹${makingPerG.toLocaleString('en-IN')}/g`, weightLabel: `${plainDecimal(net)} g` },
     ...(carats > 0 ? [{ component: `Diamond${diamond.quality ? ` (${diamond.quality})` : ''}`, kind: 'charge', valuePaise: rupeesToPaise(carats * diamond.ratePerCt),
       rateLabel: `₹${diamond.ratePerCt.toLocaleString('en-IN')}/ct`, weightLabel: `${plainDecimal(carats)} ct` }] : []),
