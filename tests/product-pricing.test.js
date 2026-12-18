@@ -66,6 +66,27 @@ describe('spreadsheet jewellery price formula', () => {
     expect(repriced.pricePaise).toBeGreaterThan(23443289);
   });
 
+  it('charges nose pins ₹2,500/g making and leaves other categories at ₹1,500/g', async () => {
+    const [nosePins, rings] = await Category.create([{ name: 'Nose Pins', slug: 'nosepins' }, { name: 'Rings', slug: 'rings' }]);
+    // 22NP5109: 0.55 g gross, 0.06 ct, so 0.538 g net.
+    const pin = { grossWeightG: D('0.55'), diamondWeightCt: D('0.06'), wastagePercent: 15, makingChargePerG: D('1500'), goldKarat: 22, clarity: 'VVS', color: 'EF', taxPercent: 3 };
+    const valueAdded = (quote) => quote.rows.find(({ component }) => component === 'VA charges');
+    const asNosePin = await formulaQuote({ ...pin, category: nosePins._id }, 22);
+    const asRing = await formulaQuote({ ...pin, category: rings._id }, 22);
+    expect(valueAdded(asNosePin).valuePaise - valueAdded(asRing).valuePaise).toBe(53800); // 0.538 g × ₹1,000 more
+    expect(valueAdded(asNosePin).rateLabel).toContain('making ₹2,500/g');
+    expect(valueAdded(asRing).rateLabel).toContain('making ₹1,500/g');
+    // Same result with no making charge set, or with the category already loaded (the cart passes it that way).
+    expect((await formulaQuote({ ...pin, makingChargePerG: null, category: nosePins._id }, 22)).grandTotalPaise).toBe(asNosePin.grandTotalPaise);
+    expect((await formulaQuote({ ...pin, category: { _id: nosePins._id } }, 22)).grandTotalPaise).toBe(asNosePin.grandTotalPaise);
+    // A nose pin given its own making charge keeps it.
+    expect(valueAdded(await formulaQuote({ ...pin, makingChargePerG: D('1800'), category: nosePins._id }, 22)).rateLabel).toContain('making ₹1,800/g');
+    // Stored list prices pick the rule up too.
+    const stored = await Product.create({ ...pin, sku: 'TEST-NP', slug: 'test-np', name: 'Test nose pin', category: nosePins._id, pricePaise: 1 });
+    await repriceFormulaProducts();
+    expect((await Product.findById(stored._id).lean()).pricePaise).toBe(asNosePin.grandTotalPaise);
+  });
+
   it('leaves manual-override products alone', async () => {
     expect(await formulaPricePaise({ ...row1, pricingMode: 'override' })).toBeNull();
   });

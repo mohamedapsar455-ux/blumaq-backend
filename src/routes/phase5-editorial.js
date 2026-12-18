@@ -319,12 +319,15 @@ function createRouter(env) {
 
 const decodeText = (value) => String(value || '').replace(/&(amp|lt|gt|quot|#39);/g, (_, code) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[code]);
 
+// Policy pages the website shows (the CSR policy was removed from the site).
+const WEBSITE_PAGE_TYPES = ['terms-condition', 'privacy-policy', 'shipping-and-return'];
+
 // Public, read-only: the published text of one policy page for the website.
 function createPublicPagesRouter() {
   const router = express.Router();
   router.get('/:type', async (req, res, next) => {
     try {
-      if (!PAGE_TYPES.includes(req.params.type)) return fail(res, 'Policy page not found', 404, 'NOT_FOUND');
+      if (!WEBSITE_PAGE_TYPES.includes(req.params.type)) return fail(res, 'Policy page not found', 404, 'NOT_FOUND');
       const doc = await Page.findOne({ type: req.params.type, status: 'published' }).select('type contentHtml publishedAt updatedAt').lean();
       if (!doc) return fail(res, 'Policy page not published', 404, 'NOT_FOUND');
       res.set('Cache-Control', 'public, max-age=60');

@@ -1,7 +1,7 @@
 // Jewellery price formula (confirmed with the business, Dec 2026):
 //   Net weight (G)  = Gross weight (F) − Diamond carats (H) / 5
 //   Wastage (K)     = G × wastage% (grams of gold), valued at the gold rate
-//   Making (L)      = making ₹/g × G
+//   Making (L)      = making ₹/g × G   (₹1,500/g by default; nose pins ₹2,500/g)
 //   VA (M)          = K + L                (a rupee amount, added once)
 //   Gold value (N)  = gold rate × G + M
 // The original spreadsheet used N = (gold rate + M) × G, which multiplied VA by the weight twice; that was dropped.
@@ -12,11 +12,16 @@
 const MetalRate = require('../models/MetalRate');
 const DiamondRate = require('../models/DiamondRate');
 const Product = require('../models/Product');
+const Category = require('../models/Category');
 const { AppError } = require('../utils/AppError');
 const { calculatePriceChartRows, fallbackPriceChart } = require('./price-chart.service');
 
 const DEFAULT_WASTAGE_PERCENT = 15;
 const DEFAULT_MAKING_PER_G = 1500;
+// Nose pins carry a higher making charge. It applies when a nose pin has no making charge of its own or
+// still has the standard ₹1,500; a nose pin given any other making charge keeps it. Other categories are unchanged.
+const NOSE_PIN_SLUG = 'nosepins';
+const NOSE_PIN_MAKING_PER_G = 2500;
 const DEFAULT_DIAMOND_QUALITY = 'EF-VVS';
 
 const num = (value) => (value == null || value === '' ? null : Number(value.toString()));
@@ -46,6 +51,20 @@ async function currentDiamondRate(product) {
   return null;
 }
 
+let nosePinCategoryId = null;
+async function isNosePin(category) {
+  if (!category) return false;
+  if (category.slug) return category.slug === NOSE_PIN_SLUG;
+  if (!nosePinCategoryId) nosePinCategoryId = (await Category.findOne({ slug: NOSE_PIN_SLUG }).select('_id').lean())?._id?.toString() || null;
+  return Boolean(nosePinCategoryId) && String(category._id || category) === nosePinCategoryId;
+}
+
+async function makingRateFor(product) {
+  const own = num(product.makingChargePerG);
+  if ((own == null || own === DEFAULT_MAKING_PER_G) && await isNosePin(product.category)) return NOSE_PIN_MAKING_PER_G;
+  return own ?? DEFAULT_MAKING_PER_G;
+}
+
 function netWeightOf(product) {
   const gross = num(product.grossWeightG);
   const carats = num(product.diamondWeightCt) || 0;
@@ -60,7 +79,7 @@ async function formulaQuote(product, karat) {
   const rate = Number(gold.ratePerG);
   const { net, carats } = netWeightOf(product);
   const wastagePercent = num(product.wastagePercent) ?? DEFAULT_WASTAGE_PERCENT;
-  const makingPerG = num(product.makingChargePerG) ?? DEFAULT_MAKING_PER_G;
+  const makingPerG = await makingRateFor(product);
 
   const wastage = net * wastagePercent / 100 * rate; // K
   const making = makingPerG * net; // L
@@ -123,7 +142,7 @@ async function formulaPricePaise(product) {
 // Re-price every formula product after a gold or diamond rate changes. Returns counts for the audit trail.
 async function repriceFormulaProducts() {
   const products = await Product.find({ grossWeightG: { $ne: null }, pricingMode: { $ne: 'override' }, archivedAt: null })
-    .select('grossWeightG diamondWeightCt wastagePercent makingChargePerG diamondRatePerCt taxPercent discount compareAtPaise huidChargesPaise certificationChargesPaise goldKarat clarity color pricingMode pricePaise')
+    .select('category grossWeightG diamondWeightCt wastagePercent makingChargePerG diamondRatePerCt taxPercent discount compareAtPaise huidChargesPaise certificationChargesPaise goldKarat clarity color pricingMode pricePaise')
     .lean();
   const updates = []; let failed = 0;
   for (const product of products) {
@@ -139,6 +158,6 @@ async function repriceFormulaProducts() {
 }
 
 module.exports = {
-  DEFAULT_WASTAGE_PERCENT, DEFAULT_MAKING_PER_G,
+  DEFAULT_WASTAGE_PERCENT, DEFAULT_MAKING_PER_G, NOSE_PIN_MAKING_PER_G,
   buildPriceChartQuote, formulaQuote, formulaPricePaise, repriceFormulaProducts, usesFormula,
 };

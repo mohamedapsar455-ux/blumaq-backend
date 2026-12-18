@@ -330,7 +330,7 @@ function createRouter(env) {
       const product = await Product.findOne({
         $or: [{ slug: req.params.slugOrCode.toLowerCase() }, { sku: req.params.slugOrCode.toUpperCase() }],
         ...await activeProductFilter(env),
-      }).select('goldWeightG grossWeightG netWeightG goldPricePaise diamondWeightCt diamondPricePaise diamondRatePerCt wastagePercent makingChargePerG taxPercent discount compareAtPaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart clarity color goldKarat purityOptions pricingMode').lean();
+      }).select('goldWeightG grossWeightG netWeightG goldPricePaise diamondWeightCt diamondPricePaise diamondRatePerCt wastagePercent makingChargePerG taxPercent discount compareAtPaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart clarity color goldKarat purityOptions pricingMode category').lean();
       if (!product) return fail(res, 'Product not found', 404, 'NOT_FOUND');
       const offered = (product.purityOptions || []).filter((option) => option.enabled !== false).map(({ karat }) => karat);
       if (offered.length && !offered.includes(input.data.karat)) return fail(res, `This product is not available in ${input.data.karat} KT`, 400, 'INVALID_KARAT');

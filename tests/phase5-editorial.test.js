@@ -131,7 +131,8 @@ describe('Phase 5 Blog and policy page APIs', () => {
     expect((await put({ contentHtml: 'Stale', version: first.body.data.__v })).status).toBe(409);
     expect((await put({ contentHtml: '   ' })).status).toBe(400);
     expect((await request(app).put('/api/admin/editorial/pages/shipping-and-return/publish').set('Cookie', cookie).send({ contentHtml: 'x' })).status).toBe(403);
-    await request(app).post('/api/admin/editorial/pages').set('Cookie', cookie).set('X-CSRF-Token', csrfToken).send({ type: 'csr-policy', contentHtml: 'Draft only' });
+    expect((await request(app).get('/api/pages/privacy-policy')).status).toBe(404); // saved earlier as a draft only
+    await request(app).put('/api/admin/editorial/pages/csr-policy/publish').set('Cookie', cookie).set('X-CSRF-Token', csrfToken).send({ contentHtml: 'Removed page' }).expect(200);
     expect((await request(app).get('/api/pages/csr-policy')).status).toBe(404);
   });
 
