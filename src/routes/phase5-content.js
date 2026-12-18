@@ -134,16 +134,19 @@ const LEGACY_COLLECTIONS = [
   { slot: 'gift', link: '/shop?tag=Gift', kicker: 'Gifting', title: 'Little luxuries' },
   { slot: 'pendants', link: '/category/pendants', kicker: 'Pendants', title: 'Light & lovely' },
 ];
+const LEGACY_SLOTS = LEGACY_COLLECTIONS.map(({ slot }) => slot);
+// A card needs its own uploaded image, except an original card that keeps its built-in picture (slot).
 const collectionItem = z.object({
-  image: objectId,
+  image: objectId.nullable().optional(),
+  slot: z.enum(LEGACY_SLOTS).optional(),
   kicker: z.string().trim().max(40).default(''),
   title: z.string().trim().min(1).max(80),
   link: z.string().trim().max(500).refine(safeLink, 'Use a site path like /shop or an https:// link'),
-}).strict();
+}).strict().refine((item) => item.image || item.slot, 'Each collection card needs an image');
 const collectionsUpdate = z.object({ items: z.array(collectionItem).min(1).max(20), version: z.number().int().nonnegative().nullable() }).strict();
 const mediaValue = (media, field) => (media instanceof Map ? media.get(field) : media?.[field]) || null;
 const collectionItems = (doc) => (Array.isArray(doc?.items) && doc.items.length
-  ? doc.items.map(({ image, kicker, title, link }) => ({ image, kicker: kicker || '', title, link }))
+  ? doc.items.map(({ image, slot, kicker, title, link }) => ({ image: image || (slot ? mediaValue(doc?.media, slot) : null), kicker: kicker || '', title, link, ...(slot ? { slot } : {}) }))
   : LEGACY_COLLECTIONS.map(({ slot, link, kicker, title }) => ({ image: mediaValue(doc?.media, slot), kicker, title, link, slot })));
 
 function registerImages(router, staffAuth, csrf) {
@@ -158,7 +161,7 @@ function registerImages(router, staffAuth, csrf) {
     try {
       const { items, version } = collectionsUpdate.parse(req.body);
       const doc = await withAuditedMutation(req, { action: 'banner.update', entity: 'homepage_section', diff: { fields: ['items'] } }, async session => {
-        const ids = [...new Set(items.map(({ image }) => String(image)))];
+        const ids = [...new Set(items.filter(({ image }) => image).map(({ image }) => String(image)))];
         const found = await Asset.countDocuments({ _id: { $in: ids }, assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// }).session(session);
         if (found !== ids.length) throw new AppError('Every collection card needs an uploaded image', 400, 'INVALID_ASSET');
         const current = await HomepageSection.findOne({ key: 'posters' }).session(session);

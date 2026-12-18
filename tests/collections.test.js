@@ -58,4 +58,17 @@ describe('Curated collections list', () => {
     const asset = await mongoose.model('Asset').findById(images[0]._id).lean();
     expect(asset.usage.some(({ field }) => field === 'items.image')).toBe(true);
   });
+
+  it('keeps an original card that has no uploaded picture, but not a new card without one', async () => {
+    const { version } = (await admin('get', '/api/admin/content/collections').expect(200)).body.data;
+    const items = [
+      { image: String(images[0]._id), kicker: 'Bridal', title: 'The wedding vault', link: '/shop?tag=Bridal' },
+      { image: null, slot: 'pendants', kicker: 'Pendants', title: 'Light & lovely', link: '/category/pendants' },
+    ];
+    const saved = await admin('put', '/api/admin/content/collections').send({ items, version }).expect(200);
+    expect(saved.body.data.items[1]).toMatchObject({ image: null, slot: 'pendants', title: 'Light & lovely' });
+    const noImage = { image: null, title: 'New card', link: '/shop' };
+    expect((await admin('put', '/api/admin/content/collections').send({ items: [noImage], version: saved.body.data.version })).status).toBe(400);
+    expect((await admin('put', '/api/admin/content/collections').send({ items: [{ ...noImage, slot: 'unknown' }], version: saved.body.data.version })).status).toBe(400);
+  });
 });
