@@ -4,6 +4,23 @@ const { loadEnv } = require('./config/environment');
 const { connectDB } = require('./config/database');
 const { createApp } = require('./app');
 const { logger } = require('./utils/logger');
+const { repriceFormulaProducts } = require('./services/product-pricing.service');
+
+// Listing prices are stored on each product. Recalculate them from the formula when the server starts
+// (so a deploy with a pricing change takes effect at once) and every 15 minutes, which also picks up
+// gold and diamond rates that were saved with a later effective time.
+const REPRICE_EVERY_MS = 15 * 60 * 1000;
+let repricing = false;
+async function repriceStoredPrices(reason) {
+  if (repricing) return;
+  repricing = true;
+  try {
+    const result = await repriceFormulaProducts();
+    if (result.updated || result.failed) logger.info({ ...result, reason }, 'Recalculated stored product prices');
+  } catch (error) {
+    logger.error({ err: error.message, reason }, 'Recalculating stored product prices failed');
+  } finally { repricing = false; }
+}
 
 async function start() {
   const env = loadEnv();
@@ -14,7 +31,11 @@ async function start() {
 
   const connectWithRetry = () => {
     connectDB(env.MONGODB_URI, env.MONGODB_DB_NAME)
-      .then(() => logger.info('Database connection ready'))
+      .then(() => {
+        logger.info('Database connection ready');
+        repriceStoredPrices('startup');
+        setInterval(() => repriceStoredPrices('schedule'), REPRICE_EVERY_MS).unref();
+      })
       .catch((error) => {
         logger.error({ errorName: error?.name, errorCode: error?.code }, 'Database unavailable; retrying connection');
         const retry = setTimeout(connectWithRetry, 10000);
