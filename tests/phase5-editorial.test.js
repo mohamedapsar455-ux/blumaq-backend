@@ -31,12 +31,13 @@ beforeAll(async () => {
   const signature = crypto.createHmac('sha256', env.CSRF_SECRET).update(`${binding}.${nonce}`).digest('base64url');
   csrfToken = `${binding}.${nonce}.${signature}`;
   cookie = `staff_token=${token}; csrf_token=${csrfToken}`;
-  const { createRouter } = require('../src/routes/phase5-editorial.js');
+  const { createRouter, createPublicPagesRouter } = require('../src/routes/phase5-editorial.js');
   const { errorHandler } = require('../src/middleware/errorHandler.js');
   app = express();
   app.use(express.json());
   app.use(cookieParser());
   app.use('/api/admin/editorial', createRouter(env));
+  app.use('/api/pages', createPublicPagesRouter(env));
   app.use(errorHandler);
 }, 120_000);
 
@@ -113,6 +114,25 @@ describe('Phase 5 Blog and policy page APIs', () => {
       .send({ contentHtml: 'Replacement', version: published.__v });
     expect(denied.status).toBe(409);
     expect(denied.body.error.code).toBe('PUBLISHED_CONTENT_READ_ONLY');
+  });
+
+  it('publishes a policy in one step and serves only published text to the website', async () => {
+    const put = (body) => request(app).put('/api/admin/editorial/pages/shipping-and-return/publish').set('Cookie', cookie).set('X-CSRF-Token', csrfToken).send(body);
+    expect((await request(app).get('/api/pages/shipping-and-return')).status).toBe(404);
+    const first = await put({ contentHtml: 'Free shipping\nAll orders ship insured & free.' });
+    expect(first.status).toBe(200);
+    expect(first.body.data).toMatchObject({ status: 'published', approved: true });
+    const live = await request(app).get('/api/pages/shipping-and-return').expect(200);
+    expect(live.body.data.content).toBe('Free shipping\nAll orders ship insured & free.');
+    const second = await put({ contentHtml: '<b>Updated</b>', version: first.body.data.__v });
+    expect(second.status).toBe(200);
+    expect(second.body.data.versions).toHaveLength(1);
+    expect((await request(app).get('/api/pages/shipping-and-return')).body.data.content).toBe('<b>Updated</b>');
+    expect((await put({ contentHtml: 'Stale', version: first.body.data.__v })).status).toBe(409);
+    expect((await put({ contentHtml: '   ' })).status).toBe(400);
+    expect((await request(app).put('/api/admin/editorial/pages/shipping-and-return/publish').set('Cookie', cookie).send({ contentHtml: 'x' })).status).toBe(403);
+    await request(app).post('/api/admin/editorial/pages').set('Cookie', cookie).set('X-CSRF-Token', csrfToken).send({ type: 'csr-policy', contentHtml: 'Draft only' });
+    expect((await request(app).get('/api/pages/csr-policy')).status).toBe(404);
   });
 
   it('requires CSRF and rejects protected lifecycle fields', async () => {
