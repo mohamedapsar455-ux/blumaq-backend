@@ -162,7 +162,8 @@ function registerImages(router, staffAuth, csrf) {
       const { items, version } = collectionsUpdate.parse(req.body);
       const doc = await withAuditedMutation(req, { action: 'banner.update', entity: 'homepage_section', diff: { fields: ['items'] } }, async session => {
         const ids = [...new Set(items.filter(({ image }) => image).map(({ image }) => String(image)))];
-        const found = await Asset.countDocuments({ _id: { $in: ids }, assetType: 'banner', status: 'active', visibility: 'public', mimeType: /^image\// }).session(session);
+        // 'lifestyle' covers the original card pictures imported with the site; new uploads are 'banner'.
+        const found = await Asset.countDocuments({ _id: { $in: ids }, assetType: { $in: ['banner', 'lifestyle'] }, status: 'active', visibility: 'public', mimeType: /^image\// }).session(session);
         if (found !== ids.length) throw new AppError('Every collection card needs an uploaded image', 400, 'INVALID_ASSET');
         const current = await HomepageSection.findOne({ key: 'posters' }).session(session);
         if ((current ? current.__v ?? 0 : null) !== version) throw new AppError('Collections changed; reload before saving', 409, 'VERSION_CONFLICT');

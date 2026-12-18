@@ -67,6 +67,12 @@ describe('Curated collections list', () => {
     ];
     const saved = await admin('put', '/api/admin/content/collections').send({ items, version }).expect(200);
     expect(saved.body.data.items[1]).toMatchObject({ image: null, slot: 'pendants', title: 'Light & lovely' });
+    const original = await mongoose.model('Asset').create({ fileId: new mongoose.Types.ObjectId(), filename: 'imported.webp', mimeType: 'image/webp', size: 10,
+      assetType: 'lifestyle', status: 'active', visibility: 'public', checksum: 'collection-imported', variants: [], alt: '' });
+    const withImported = [{ image: String(original._id), slot: 'bridal', kicker: 'Bridal', title: 'The wedding vault', link: '/shop?tag=Wedding' }, items[1]];
+    const resaved = await admin('put', '/api/admin/content/collections').send({ items: withImported, version: saved.body.data.version }).expect(200);
+    expect(resaved.body.data.items[0]).toMatchObject({ link: '/shop?tag=Wedding' });
+    saved.body.data.version = resaved.body.data.version;
     const noImage = { image: null, title: 'New card', link: '/shop' };
     expect((await admin('put', '/api/admin/content/collections').send({ items: [noImage], version: saved.body.data.version })).status).toBe(400);
     expect((await admin('put', '/api/admin/content/collections').send({ items: [{ ...noImage, slot: 'unknown' }], version: saved.body.data.version })).status).toBe(400);
