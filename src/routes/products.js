@@ -102,7 +102,7 @@ function safePublicProduct(product) {
   const fields = ['_id','sku','slug','name','descriptionHtml','shortDescription','category','brand','tags','isBridal',
     'metalLabel','metalColour','goldKarat','grossWeightG','goldWeightG','wastagePercent','makingChargePerG','goldPricePaise','totalGramWeight','diamondCarat',
     'diamondWeightCt','diamondPricePaise','diamondPcs','clarity','color','metalPurity','netWeightG','purityOptions',
-    'minOrderQty','shippingCostPaise','pricePaise','compareAtPaise','images','thumbnail','youtubeUrl','metaTitle','metaDescription','metaImage'];
+    'metalColourOptions','minOrderQty','shippingCostPaise','pricePaise','compareAtPaise','images','thumbnail','youtubeUrl','metaTitle','metaDescription','metaImage'];
   const output = Object.fromEntries(fields.filter((field) => Object.hasOwn(product, field)).map((field) => [field, product[field]]));
   if (output.descriptionHtml) output.descriptionHtml = safeHtml(output.descriptionHtml);
   if (output.purityOptions) output.purityOptions = output.purityOptions.filter((option) => option.enabled !== false).map(({ karat }) => ({ karat }));
@@ -134,10 +134,25 @@ function createRouter(env) {
     { purityOptions: { $elemMatch: { karat, enabled: { $ne: false } } } },
     { purityOptions: { $not: { $elemMatch: { enabled: { $ne: false } } } } },
   ] });
-  const metalSelection = (values) => {
-    const karats = values.map((value) => KARAT_FILTERS[value.replace(/\s+/g, '').toUpperCase()]).filter(Boolean);
-    const labels = values.filter((value) => !KARAT_FILTERS[value.replace(/\s+/g, '').toUpperCase()]); // legacy ?metal=22K Gold links
-    return { $or: [...[...new Set(karats)].map(karatMatch), ...(labels.length ? [{ metalLabel: { $in: labels } }] : [])] };
+  // Metal type (Yellow / Rose / White Gold): the colours Admin lets customers order, else the product's own colour.
+  const COLOUR_FILTERS = { YELLOWGOLD: 'yellow', YELLOW: 'yellow', ROSEGOLD: 'rose', ROSE: 'rose', REDGOLD: 'rose', WHITEGOLD: 'white', WHITE: 'white' };
+  const colourMatch = (colours) => ({ $or: [
+    { metalColourOptions: { $in: colours } },
+    { metalColourOptions: { $in: [null, []] }, metalColour: { $in: colours } },
+  ] });
+  const filterKey = (value) => value.replace(/\s+/g, '').toUpperCase();
+  // Karat and metal type are separate choices: a product must match one of the chosen karats AND one of the
+  // chosen metal types. Within each, any match is enough.
+  const metalSelections = (values) => {
+    const karats = values.map((value) => KARAT_FILTERS[filterKey(value)]).filter(Boolean);
+    const colours = values.map((value) => COLOUR_FILTERS[filterKey(value)]).filter(Boolean);
+    const labels = values.filter((value) => !KARAT_FILTERS[filterKey(value)] && !COLOUR_FILTERS[filterKey(value)]); // legacy ?metal=22K Gold links
+    const selections = [];
+    if (karats.length || labels.length) {
+      selections.push({ $or: [...[...new Set(karats)].map(karatMatch), ...(labels.length ? [{ metalLabel: { $in: labels } }] : [])] });
+    }
+    if (colours.length) selections.push(colourMatch([...new Set(colours)]));
+    return selections;
   };
 
   // ---- Public: list products ----
@@ -172,7 +187,7 @@ function createRouter(env) {
       } else if (tag.length) {
         filter.tags = { $in: tag };
       }
-      if (metal.length) selections.push(metalSelection(metal));
+      if (metal.length) selections.push(...metalSelections(metal));
       const ranges = price.filter((key) => Object.hasOwn(PRICE_RANGES, key));
       if (ranges.length) {
         selections.push({ $or: ranges.map((key) => ({ pricePaise: PRICE_RANGES[key] })) });
@@ -276,6 +291,9 @@ function createRouter(env) {
           ...priceFacets,
           karat18: [{ $match: karatMatch(18) }, { $count: 'count' }],
           karat22: [{ $match: karatMatch(22) }, { $count: 'count' }],
+          yellow: [{ $match: colourMatch(['yellow']) }, { $count: 'count' }],
+          rose: [{ $match: colourMatch(['rose']) }, { $count: 'count' }],
+          white: [{ $match: colourMatch(['white']) }, { $count: 'count' }],
           tag: [{ $project: { tags: { $setUnion: [
             { $ifNull: ['$tags', []] }, { $cond: ['$isBridal', ['Bridal'], []] },
           ] } } },
@@ -285,7 +303,10 @@ function createRouter(env) {
       const counts = (items) => Object.fromEntries(items.map(({ _id, count }) => [_id, count]));
       return success(res, {
         price: Object.fromEntries(Object.keys(PRICE_RANGES).map((key) => [key, facets[key][0]?.count ?? 0])),
-        metal: { '18KT': facets.karat18[0]?.count ?? 0, '22KT': facets.karat22[0]?.count ?? 0 },
+        metal: {
+          '18KT': facets.karat18[0]?.count ?? 0, '22KT': facets.karat22[0]?.count ?? 0,
+          'Yellow Gold': facets.yellow[0]?.count ?? 0, 'Rose Gold': facets.rose[0]?.count ?? 0, 'White Gold': facets.white[0]?.count ?? 0,
+        },
         tag: counts(facets.tag),
       });
     } catch (err) { next(err); }

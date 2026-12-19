@@ -51,3 +51,29 @@ it('adds a tag to a formula-priced product and publishes it', async () => {
   expect(published.status, JSON.stringify(published.body)).toBe(200);
   expect(published.body.data.status).toBe('published');
 });
+
+it('filters the shop by metal type and counts each type', async () => {
+  const category = await mongoose.model('Category').findOne({ slug: 'earrings' });
+  const asset = await mongoose.model('Asset').findOne({ checksum: 'publish-p' });
+  const base = { category: category._id, goldKarat: 18, purityOptions: [{ karat: 18, enabled: true }], pricePaise: 5_000_000, thumbnail: asset._id, images: [{ asset: asset._id }], verification: 'verified', priceVerification: 'verified', status: 'published' };
+  await mongoose.model('Product').create([
+    { ...base, sku: '18DE2001', slug: '18de2001', name: 'Rose Studs', metalColour: 'rose' },
+    { ...base, sku: '18DE2002', slug: '18de2002', name: 'White Studs', metalColour: 'white' },
+    { ...base, sku: '22DE2003', slug: '22de2003', name: 'White 22K Studs', metalColour: 'white', goldKarat: 22, purityOptions: [{ karat: 22, enabled: true }] },
+  ]);
+  const skus = async (query) => {
+    const res = await request(app).get(`/api/products?${query}`);
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    return res.body.data.map(({ sku }) => sku).sort();
+  };
+  expect(await skus('metal=Rose%20Gold')).toEqual(['18DE2001']);
+  expect(await skus('metal=White%20Gold')).toEqual(['18DE2002', '22DE2003']);
+  expect(await skus('metal=White%20Gold&metal=Rose%20Gold')).toEqual(['18DE2001', '18DE2002', '22DE2003']);
+  // Karat and metal type combine: 22KT white gold only.
+  expect(await skus('metal=22KT&metal=White%20Gold')).toEqual(['22DE2003']);
+  // The public product shows its metal type.
+  expect((await request(app).get('/api/products/18DE2001')).body.data.metalColour).toBe('rose');
+
+  const facets = await request(app).get('/api/products/facets');
+  expect(facets.body.data.metal).toMatchObject({ 'Yellow Gold': 0, 'Rose Gold': 1, 'White Gold': 2 });
+});
