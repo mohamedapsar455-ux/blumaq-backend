@@ -81,3 +81,14 @@ it('filters the shop by metal type and counts each type', async () => {
   const facets = await request(app).get('/api/products/facets');
   expect(facets.body.data.metal).toMatchObject({ 'Yellow Gold': 0, 'Rose Gold': 1, 'White Gold': 2, '22KT White Gold': 1, '18KT White Gold': 1, '18KT Rose Gold': 1, '22KT Rose Gold': 0, '22KT Yellow Gold': 0 });
 });
+
+it('keeps a published product live when only its metal type changes', async () => {
+  const product = await mongoose.model('Product').findOne({ sku: '18DE1001' });
+  expect(product.status).toBe('published');
+  const res = await request(app).put(`/api/products/${product._id}`).set('Cookie', cookie).set('X-CSRF-Token', csrfToken)
+    .send({ metalColour: 'white', version: product.__v });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  const saved = await mongoose.model('Product').findById(product._id).lean();
+  expect(saved).toMatchObject({ metalColour: 'white', priceVerification: 'verified', status: 'published' });
+  expect((await request(app).get('/api/products/18DE1001')).body.data.metalColour).toBe('white');
+});

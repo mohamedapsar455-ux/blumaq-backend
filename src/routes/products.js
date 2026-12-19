@@ -559,7 +559,8 @@ function createRouter(env) {
           const brand = await Brand.findOne({ _id: data.brand, status: 'active' }).session(session).select('_id').lean();
           if (!brand) throw new AppError('Brand is unavailable', 400, 'INVALID_BRAND');
         }
-        if (Object.keys(data).some((field) => !['category','brand','name','descriptionHtml','shortDescription','metaTitle','metaDescription','metaImage','thumbnail','images','youtubeUrl','tags','isBridal'].includes(field))) current.priceVerification = 'pending';
+        // Metal type and label do not change the price (karat and weights do), so they keep the price verified.
+        if (Object.keys(data).some((field) => !['category','brand','name','descriptionHtml','shortDescription','metaTitle','metaDescription','metaImage','thumbnail','images','youtubeUrl','tags','isBridal','metalColour','metalLabel'].includes(field))) current.priceVerification = 'pending';
         if (data.priceOverridePaise !== undefined) current.pricingMode = 'override';
         if (data.name && data.name !== current.name) current.verification = 'pending';
         for (const [field, nextId] of [['thumbnail', data.thumbnail], ['metaImage', data.metaImage]]) {
