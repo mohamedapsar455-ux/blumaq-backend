@@ -143,7 +143,17 @@ function createRouter(env) {
   const filterKey = (value) => value.replace(/\s+/g, '').toUpperCase();
   // Karat and metal type are separate choices: a product must match one of the chosen karats AND one of the
   // chosen metal types. Within each, any match is enough.
-  const metalSelections = (values) => {
+  const METAL_COMBOS = [22, 18].flatMap((karat) => [['yellow', 'Yellow'], ['rose', 'Rose'], ['white', 'White']]
+    .map(([colour, name]) => ({ key: `${karat}KT ${name} Gold`, karat, colour })));
+  // Combined options such as "22KT Yellow Gold": that karat in that metal type.
+  const comboOf = (value) => {
+    const match = /^(18|22)KT\(?(YELLOW|ROSE|RED|WHITE)(GOLD)?\)?$/.exec(filterKey(value));
+    return match ? { karat: Number(match[1]), colour: COLOUR_FILTERS[match[2]] } : null;
+  };
+  const comboMatch = ({ karat, colour }) => ({ $and: [karatMatch(karat), colourMatch([colour])] });
+  const metalSelections = (allValues) => {
+    const combos = allValues.map(comboOf).filter(Boolean);
+    const values = allValues.filter((value) => !comboOf(value));
     const karats = values.map((value) => KARAT_FILTERS[filterKey(value)]).filter(Boolean);
     const colours = values.map((value) => COLOUR_FILTERS[filterKey(value)]).filter(Boolean);
     const labels = values.filter((value) => !KARAT_FILTERS[filterKey(value)] && !COLOUR_FILTERS[filterKey(value)]); // legacy ?metal=22K Gold links
@@ -152,6 +162,7 @@ function createRouter(env) {
       selections.push({ $or: [...[...new Set(karats)].map(karatMatch), ...(labels.length ? [{ metalLabel: { $in: labels } }] : [])] });
     }
     if (colours.length) selections.push(colourMatch([...new Set(colours)]));
+    if (combos.length) selections.push({ $or: combos.map(comboMatch) });
     return selections;
   };
 
@@ -294,6 +305,7 @@ function createRouter(env) {
           yellow: [{ $match: colourMatch(['yellow']) }, { $count: 'count' }],
           rose: [{ $match: colourMatch(['rose']) }, { $count: 'count' }],
           white: [{ $match: colourMatch(['white']) }, { $count: 'count' }],
+          ...Object.fromEntries(METAL_COMBOS.map(({ key, karat, colour }) => [key, [{ $match: comboMatch({ karat, colour }) }, { $count: 'count' }]])),
           tag: [{ $project: { tags: { $setUnion: [
             { $ifNull: ['$tags', []] }, { $cond: ['$isBridal', ['Bridal'], []] },
           ] } } },
@@ -306,6 +318,7 @@ function createRouter(env) {
         metal: {
           '18KT': facets.karat18[0]?.count ?? 0, '22KT': facets.karat22[0]?.count ?? 0,
           'Yellow Gold': facets.yellow[0]?.count ?? 0, 'Rose Gold': facets.rose[0]?.count ?? 0, 'White Gold': facets.white[0]?.count ?? 0,
+          ...Object.fromEntries(METAL_COMBOS.map(({ key }) => [key, facets[key][0]?.count ?? 0])),
         },
         tag: counts(facets.tag),
       });

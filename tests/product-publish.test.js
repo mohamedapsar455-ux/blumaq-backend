@@ -71,9 +71,13 @@ it('filters the shop by metal type and counts each type', async () => {
   expect(await skus('metal=White%20Gold&metal=Rose%20Gold')).toEqual(['18DE2001', '18DE2002', '22DE2003']);
   // Karat and metal type combine: 22KT white gold only.
   expect(await skus('metal=22KT&metal=White%20Gold')).toEqual(['22DE2003']);
+  // Combined options: that karat in that metal type.
+  expect(await skus('metal=22KT%20White%20Gold')).toEqual(['22DE2003']);
+  expect(await skus('metal=18KT%20White%20Gold&metal=18KT%20Rose%20Gold')).toEqual(['18DE2001', '18DE2002']);
+  expect(await skus('metal=22KT%20Rose%20Gold')).toEqual([]);
   // The public product shows its metal type.
   expect((await request(app).get('/api/products/18DE2001')).body.data.metalColour).toBe('rose');
 
   const facets = await request(app).get('/api/products/facets');
-  expect(facets.body.data.metal).toMatchObject({ 'Yellow Gold': 0, 'Rose Gold': 1, 'White Gold': 2 });
+  expect(facets.body.data.metal).toMatchObject({ 'Yellow Gold': 0, 'Rose Gold': 1, 'White Gold': 2, '22KT White Gold': 1, '18KT White Gold': 1, '18KT Rose Gold': 1, '22KT Rose Gold': 0, '22KT Yellow Gold': 0 });
 });
