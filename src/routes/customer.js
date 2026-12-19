@@ -53,20 +53,23 @@ function createRouter(env) {
   const router = express.Router();
   const isProduction = env.NODE_ENV === 'production';
   const sameSite = isProduction ? 'none' : 'strict';
-  const customerCookie = { httpOnly: true, secure: isProduction, sameSite, path: '/api/customer', maxAge: 24 * 60 * 60 * 1000 };
-  const clearCookie = (res) => res.clearCookie('customer_token', { path: customerCookie.path, httpOnly: true, secure: customerCookie.secure, sameSite: customerCookie.sameSite });
+  // Partitioned (CHIPS): the API is on another domain, so browsers that block third-party cookies keep this one.
+  const customerCookie = { httpOnly: true, secure: isProduction, sameSite, partitioned: isProduction, path: '/api/customer', maxAge: 24 * 60 * 60 * 1000 };
+  const clearCookie = (res) => res.clearCookie('customer_token', { path: customerCookie.path, httpOnly: true, secure: customerCookie.secure, sameSite: customerCookie.sameSite, partitioned: customerCookie.partitioned });
   const tokenHash = (token) => crypto.createHmac('sha256', env.REFRESH_TOKEN_SECRET).update(token).digest('hex');
   const panHash = (pan) => crypto.createHmac('sha256', env.CREDENTIAL_ENCRYPTION_KEY).update(pan).digest('hex');
-  const hashesMatch = (stored, candidate) => {
-    if (!stored || !/^[a-f\d]{64}$/i.test(stored)) return false;
-    return crypto.timingSafeEqual(Buffer.from(stored, 'hex'), Buffer.from(candidate, 'hex'));
-  };
-  const normalizePhone = (value) => String(value || '').replace(/\D/g, '').slice(-10);
   const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: Number(env.AUTH_LOGIN_LIMIT) || 8, standardHeaders: true, legacyHeaders: false });
+  // The customer site is served on both the bare domain and www, so accept either form of USER_SITE_URL.
+  const siteOrigins = new Set([env.USER_SITE_URL]);
+  try {
+    const site = new URL(env.USER_SITE_URL);
+    const twin = site.hostname.startsWith('www.') ? site.hostname.slice(4) : `www.${site.hostname}`;
+    if (site.hostname !== 'localhost' && !/^[\d.]+$/.test(site.hostname)) siteOrigins.add(`${site.protocol}//${twin}${site.port ? `:${site.port}` : ''}`);
+  } catch { /* USER_SITE_URL is validated at startup */ }
   router.use((req, res, next) => {
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       const origin = req.get('origin');
-      if (origin && origin !== env.USER_SITE_URL) return fail(res, 'Request origin is not allowed', 403, 'ORIGIN_DENIED');
+      if (origin && !siteOrigins.has(origin)) return fail(res, 'Request origin is not allowed', 403, 'ORIGIN_DENIED');
       if (!isProduction && req.get('sec-fetch-site') === 'cross-site') return fail(res, 'Request origin is not allowed', 403, 'ORIGIN_DENIED');
     }
     next();
@@ -108,35 +111,27 @@ function createRouter(env) {
       return created(res, { id: user._id, name: user.name, email: user.email });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid registration details', 400, 'VALIDATION_ERROR');
-      if (error.code === 11000) return fail(res, 'An account already uses those details', 409, 'ACCOUNT_EXISTS');
+      if (error.code === 11000) return fail(res, 'An account already exists with this email, mobile or PAN. Please sign in.', 409, 'ACCOUNT_EXISTS');
       next(error);
     }
   });
 
   router.post('/login', loginLimit, async (req, res, next) => {
     try {
-      const input = z.object({ email: z.string().email().max(200), phone: customerPhone, pan: customerPan, password: z.string().min(1).max(200) }).strict().parse(req.body);
+      // Customers sign in with email and password only; phone and PAN are collected at sign-up.
+      const input = z.object({ email: z.string().trim().email().max(200), password: z.string().min(1).max(200) }).strip().parse(req.body);
       const email = input.email.toLowerCase();
-      const user = await User.findOne({ email }).select('+passwordHash +panHash name email phone status tokenVersion');
+      const user = await User.findOne({ email }).select('+passwordHash name email phone status tokenVersion');
       const hash = user?.passwordHash || '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
       const matches = await bcrypt.compare(input.password, hash);
       if (!matches || !user || user.status !== 'active' || !user.passwordHash) return fail(res, 'Invalid credentials', 401, 'INVALID_CREDENTIALS');
-      const submittedPanHash = panHash(input.pan);
-      if ((user.phone && normalizePhone(user.phone) !== input.phone) || (user.panHash && !hashesMatch(user.panHash, submittedPanHash))) {
-        return fail(res, 'Invalid credentials', 401, 'INVALID_CREDENTIALS');
-      }
-      // Backfill older accounts only after password verification.
-      if (!normalizePhone(user.phone)) user.phone = input.phone;
-      if (!user.panHash) user.panHash = submittedPanHash;
-      if (user.isModified('phone') || user.isModified('panHash')) await user.save();
       const raw = crypto.randomBytes(48).toString('base64url');
       const session = await Session.create({ subjectType: 'user', subject: user._id, refreshTokenHash: tokenHash(raw), tokenVersion: user.tokenVersion, expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), userAgent: String(req.get('user-agent') || '').slice(0, 300) });
       const token = jwt.sign({ sub: String(user._id), sid: String(session._id), ver: user.tokenVersion, type: 'user' }, env.JWT_CUSTOMER_SECRET, { algorithm: 'HS256', expiresIn: '24h', issuer: 'blumaq-store', audience: 'blumaq-customer' });
       res.cookie('customer_token', token, customerCookie);
       return success(res, { id: user._id, name: user.name, email: user.email, phone: user.phone });
     } catch (error) {
-      if (error instanceof z.ZodError) return fail(res, 'Invalid login details', 400, 'VALIDATION_ERROR');
-      if (error.code === 11000) return fail(res, 'The phone number or PAN is already linked to another account', 409, 'ACCOUNT_DETAILS_IN_USE');
+      if (error instanceof z.ZodError) return fail(res, 'Enter your email and password', 400, 'VALIDATION_ERROR');
       next(error);
     }
   });
@@ -243,31 +238,116 @@ function createRouter(env) {
   // Server-side cart total. Prices each line for its chosen karat with the same quote as the product page
   // (GST included); client prices are never used. Stateless, so it needs no login or cart cookie.
   const QUOTE_FIELDS = 'goldWeightG grossWeightG netWeightG goldPricePaise diamondWeightCt diamondPricePaise diamondRatePerCt wastagePercent makingChargePerG taxPercent discount compareAtPaise vaChargesPaise huidChargesPaise certificationChargesPaise subtotalPaise discountPaise taxPaise pricePaise priceChart clarity color goldKarat purityOptions pricingMode metalColour metalColourOptions diamondQualityOptions sizeOptions category';
+  // Prices each line on the server. Returns { lines } or { error: [message, status, code] }.
+  async function priceCartItems(items) {
+    const ids = [...new Set(items.map((item) => item.product))];
+    const products = await Product.find({ _id: { $in: ids }, ...publicProduct }).select(`${QUOTE_FIELDS} sku name thumbnail images`).populate('category', 'sizeOptions').lean();
+    const byId = new Map(products.map((product) => [String(product._id), product]));
+    const lines = [];
+    for (const item of items) {
+      const product = byId.get(item.product);
+      if (!product) return { error: ['Cart contains an unavailable product', 400, 'INVALID_PRODUCT'] };
+      const optionError = cartOptionError(item, product);
+      if (optionError) return { error: [optionError, 400, 'INVALID_PRODUCT_OPTION'] };
+      const chosen = karatOf(item.purity);
+      const karat = [18, 22].includes(chosen) ? chosen : (product.goldKarat || 18);
+      let unitPricePaise;
+      try { unitPricePaise = (await buildPriceChartQuote(product, karat)).grandTotalPaise; }
+      catch { unitPricePaise = null; }
+      // Without a live chart, the verified stored price is only valid for the product's own karat.
+      if (!(unitPricePaise > 0)) unitPricePaise = !chosen || chosen === product.goldKarat ? product.pricePaise : null;
+      if (!(unitPricePaise > 0)) return { error: [`A price is not available for ${karat} KT on this product yet`, 409, 'PRICE_UNAVAILABLE'] };
+      lines.push({ product, item, unitPricePaise, lineTotalPaise: unitPricePaise * item.qty });
+    }
+    return { lines };
+  }
+
   router.post('/cart/quote', async (req, res, next) => {
     try {
       const items = z.array(cartItemSchema).min(1).max(50).parse(req.body?.items);
-      const ids = [...new Set(items.map((item) => item.product))];
-      const products = await Product.find({ _id: { $in: ids }, ...publicProduct }).select(QUOTE_FIELDS).populate('category', 'sizeOptions').lean();
-      const byId = new Map(products.map((product) => [String(product._id), product]));
-      const lines = [];
-      for (const item of items) {
-        const product = byId.get(item.product);
-        if (!product) return fail(res, 'Cart contains an unavailable product', 400, 'INVALID_PRODUCT');
-        const optionError = cartOptionError(item, product);
-        if (optionError) return fail(res, optionError, 400, 'INVALID_PRODUCT_OPTION');
-        const chosen = karatOf(item.purity);
-        const karat = [18, 22].includes(chosen) ? chosen : (product.goldKarat || 18);
-        let unitPricePaise;
-        try { unitPricePaise = (await buildPriceChartQuote(product, karat)).grandTotalPaise; }
-        catch { unitPricePaise = null; }
-        // Without a live chart, the verified stored price is only valid for the product's own karat.
-        if (!(unitPricePaise > 0)) unitPricePaise = !chosen || chosen === product.goldKarat ? product.pricePaise : null;
-        if (!(unitPricePaise > 0)) return fail(res, `A price is not available for ${karat} KT on this product yet`, 409, 'PRICE_UNAVAILABLE');
-        lines.push({ product: item.product, purity: item.purity || null, qty: item.qty, unitPricePaise, lineTotalPaise: unitPricePaise * item.qty });
-      }
+      const priced = await priceCartItems(items);
+      if (priced.error) return fail(res, ...priced.error);
+      const lines = priced.lines.map(({ item, unitPricePaise, lineTotalPaise }) => ({ product: item.product, purity: item.purity || null, qty: item.qty, unitPricePaise, lineTotalPaise }));
       const subtotalPaise = lines.reduce((sum, line) => sum + line.lineTotalPaise, 0);
       return success(res, { currency: 'INR', items: lines, subtotalPaise, deliveryPaise: 0, taxIncluded: true, totalPaise: subtotalPaise });
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid cart', 400, 'VALIDATION_ERROR'); next(error); }
+  });
+
+  // Checkout without online payment: the cart becomes a pending order (Admin > Orders) and the team
+  // contacts the customer to confirm. Works for guests and signed-in customers; prices come from the server.
+  const orderEnquiryLimit = rateLimit({ windowMs: 60 * 60 * 1000, limit: Number(env.ORDER_ENQUIRY_LIMIT) || 10, standardHeaders: true, legacyHeaders: false });
+  const orderEnquirySchema = z.object({
+    items: z.array(cartItemSchema).min(1).max(50),
+    contact: z.object({
+      name: z.string().trim().min(1).max(120),
+      phone: customerPhone,
+      email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()),
+    }).strict(),
+    storePickup: z.boolean().default(false),
+    address: z.object({
+      line1: z.string().trim().max(200).optional(),
+      city: z.string().trim().max(100).optional(),
+      pincode: z.string().trim().regex(/^\d{6}$/).optional(),
+    }).strict().optional(),
+    giftMessage: z.object({ to: z.string().trim().max(120).optional(), message: z.string().trim().max(500).optional(), from: z.string().trim().max(120).optional() }).strict().optional(),
+    idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,80}$/),
+  }).strict().refine((input) => input.storePickup || (input.address?.line1 && input.address?.city && input.address?.pincode), { message: 'Delivery address is required' });
+  const newOrderNo = () => {
+    const now = new Date(Date.now() + 5.5 * 60 * 60 * 1000); // IST date in the order number
+    return `BD${now.toISOString().slice(2, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  };
+
+  router.post('/order-enquiry', orderEnquiryLimit, async (req, res, next) => {
+    try {
+      const input = orderEnquirySchema.parse(req.body);
+      const existing = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('orderNo').lean();
+      if (existing) return success(res, { orderNo: existing.orderNo });
+      const priced = await priceCartItems(input.items);
+      if (priced.error) return fail(res, ...priced.error);
+      const owner = await resolveLiveCustomerOwner(req);
+      const items = priced.lines.map(({ product, item, unitPricePaise, lineTotalPaise }) => ({
+        product: product._id, sku: product.sku, name: product.name, image: product.thumbnail || product.images?.[0]?.asset || undefined,
+        purity: item.purity, colour: item.colour, diamondQuality: item.diamondQuality, size: item.size,
+        qty: item.qty, unitPricePaise, lineTotalPaise,
+      }));
+      const subtotal = items.reduce((sum, line) => sum + line.lineTotalPaise, 0);
+      const { contact } = input;
+      const gift = input.giftMessage?.to || input.giftMessage?.message ? input.giftMessage : undefined;
+      let order;
+      for (let attempt = 0; attempt < 3 && !order; attempt += 1) {
+        try {
+          order = await Order.create({
+            orderNo: newOrderNo(),
+            user: owner?.user,
+            customerSnapshot: { name: contact.name, email: contact.email, phone: contact.phone },
+            storePickup: input.storePickup,
+            shippingAddress: input.storePickup
+              ? { name: contact.name, phone: contact.phone, line1: 'Store pickup', country: 'India' }
+              : { name: contact.name, phone: contact.phone, line1: input.address.line1, city: input.address.city, pincode: input.address.pincode, country: 'India' },
+            items,
+            giftMessage: gift,
+            totals: { subtotal, discount: 0, tax: 0, shipping: 0, grandTotal: subtotal },
+            paymentMethod: 'enquiry',
+            status: 'pending',
+            statusHistory: [{ status: 'pending', note: 'Order enquiry placed on the website; payment not collected.' }],
+            idempotencyKey: input.idempotencyKey,
+          });
+        } catch (error) {
+          if (error.code !== 11000) throw error;
+          if (error.keyPattern?.idempotencyKey) {
+            const placed = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('orderNo').lean();
+            return success(res, { orderNo: placed.orderNo });
+          }
+        }
+      }
+      if (!order) throw new Error('Could not allocate an order number');
+      if (owner) await Cart.updateOne({ user: owner.user }, { $set: { items: [] } });
+      else if (/^[a-f\d]{64}$/i.test(req.cookies?.cart_guest || '')) await Cart.updateOne({ guestId: req.cookies.cart_guest }, { $set: { items: [] } });
+      return created(res, { orderNo: order.orderNo });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Please check your contact and delivery details', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
   });
   router.post('/cart/merge', customerAuth, async (req, res, next) => {
     try {
