@@ -66,20 +66,20 @@ describe('spreadsheet jewellery price formula', () => {
     expect(repriced.pricePaise).toBeGreaterThan(23443289);
   });
 
-  it('charges nose pins a flat ₹2,500 making and leaves other categories on ₹1,500/g', async () => {
+  it('charges nose pins ₹2,500/g making and leaves other categories on ₹1,500/g', async () => {
     const [nosePins, rings] = await Category.create([{ name: 'Nose Pins', slug: 'nosepins' }, { name: 'Rings', slug: 'rings' }]);
     // 22NP5109: 0.55 g gross, 0.06 ct, so 0.538 g net. Wastage 0.538 × 15% × ₹10,950 = ₹883.665.
     const pin = { grossWeightG: D('0.55'), diamondWeightCt: D('0.06'), wastagePercent: 15, makingChargePerG: D('1500'), goldKarat: 22, clarity: 'VVS', color: 'EF', taxPercent: 3 };
     const valueAdded = (quote) => quote.rows.find(({ component }) => component === 'VA charges');
     const asNosePin = await formulaQuote({ ...pin, category: nosePins._id }, 22);
     const asRing = await formulaQuote({ ...pin, category: rings._id }, 22);
-    expect(valueAdded(asNosePin).valuePaise).toBe(Math.round((883.665 + 2500) * 100)); // flat ₹2,500, not by weight
+    expect(valueAdded(asNosePin).valuePaise).toBe(Math.round((883.665 + 0.538 * 2500) * 100)); // ₹2,500 per gram
     expect(valueAdded(asRing).valuePaise).toBe(Math.round((883.665 + 0.538 * 1500) * 100)); // unchanged formula
-    expect(valueAdded(asNosePin).rateLabel).toContain('making ₹2,500 (flat)');
+    expect(valueAdded(asNosePin).rateLabel).toContain('making ₹2,500/g');
     expect(valueAdded(asRing).rateLabel).toContain('making ₹1,500/g');
-    // The flat charge does not grow with weight.
+    // The making charge grows with weight: 1 g more adds wastage and ₹2,500.
     const heavier = await formulaQuote({ ...pin, grossWeightG: D('1.55'), category: nosePins._id }, 22);
-    expect(valueAdded(heavier).valuePaise - valueAdded(asNosePin).valuePaise).toBe(Math.round(1 * 0.15 * 10950 * 100));
+    expect(valueAdded(heavier).valuePaise - valueAdded(asNosePin).valuePaise).toBe(Math.round((0.15 * 10950 + 2500) * 100));
     // Same result with no making rate set, or with the category already loaded (the cart passes it that way).
     expect((await formulaQuote({ ...pin, makingChargePerG: null, category: nosePins._id }, 22)).grandTotalPaise).toBe(asNosePin.grandTotalPaise);
     expect((await formulaQuote({ ...pin, category: { _id: nosePins._id } }, 22)).grandTotalPaise).toBe(asNosePin.grandTotalPaise);

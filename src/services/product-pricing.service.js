@@ -18,11 +18,11 @@ const { calculatePriceChartRows, fallbackPriceChart } = require('./price-chart.s
 
 const DEFAULT_WASTAGE_PERCENT = 15;
 const DEFAULT_MAKING_PER_G = 1500;
-// Nose pins pay a flat ₹2,500 making charge instead of making ₹/g × net weight. It applies when a nose pin has
-// no making rate of its own or still has the standard ₹1,500/g; a nose pin given any other rate keeps the
-// per-gram formula. Other categories are unchanged.
+// Nose pins pay making at ₹2,500/g of net weight instead of the standard ₹1,500/g. It applies when a nose pin
+// has no making rate of its own or still has the standard ₹1,500/g; a nose pin given any other rate keeps that
+// rate. Other categories are unchanged.
 const NOSE_PIN_SLUG = 'nosepins';
-const NOSE_PIN_MAKING_FLAT = 2500;
+const NOSE_PIN_MAKING_PER_G = 2500;
 const DEFAULT_DIAMOND_QUALITY = 'EF-VVS';
 
 const num = (value) => (value == null || value === '' ? null : Number(value.toString()));
@@ -63,10 +63,9 @@ async function isNosePin(category) {
 // Making charge in rupees and how the price breakdown describes it.
 async function makingChargeFor(product, net) {
   const own = num(product.makingChargePerG);
-  if ((own == null || own === DEFAULT_MAKING_PER_G) && await isNosePin(product.category)) {
-    return { amount: NOSE_PIN_MAKING_FLAT, label: `making ₹${NOSE_PIN_MAKING_FLAT.toLocaleString('en-IN')} (flat)` };
-  }
-  const perG = own ?? DEFAULT_MAKING_PER_G;
+  const perG = (own == null || own === DEFAULT_MAKING_PER_G) && await isNosePin(product.category)
+    ? NOSE_PIN_MAKING_PER_G
+    : own ?? DEFAULT_MAKING_PER_G;
   return { amount: perG * net, label: `making ₹${perG.toLocaleString('en-IN')}/g` };
 }
 
@@ -163,6 +162,6 @@ async function repriceFormulaProducts() {
 }
 
 module.exports = {
-  DEFAULT_WASTAGE_PERCENT, DEFAULT_MAKING_PER_G, NOSE_PIN_MAKING_FLAT,
+  DEFAULT_WASTAGE_PERCENT, DEFAULT_MAKING_PER_G, NOSE_PIN_MAKING_PER_G,
   buildPriceChartQuote, formulaQuote, formulaPricePaise, repriceFormulaProducts, usesFormula,
 };
