@@ -88,11 +88,38 @@ describe('Phase 5 Blog and policy page APIs', () => {
       .send({ title: 'Stale Name', version: created.body.data.__v });
     expect(stale.status).toBe(409);
 
-    const published = await mongoose.model('Blog').create({ title: 'Published', slug: 'published-blog', status: 'published', author: staff._id });
-    const denied = await request(app).put(`/api/admin/editorial/blogs/${published._id}`).set('Cookie', cookie).set('X-CSRF-Token', csrfToken)
-      .send({ title: 'Changed Published', version: published.__v });
-    expect(denied.status).toBe(409);
-    expect(denied.body.error.code).toBe('PUBLISHED_CONTENT_READ_ONLY');
+  });
+
+  it('edits published blogs, changes the address, publishes, hides and deletes', async () => {
+    const send = (method, url, body) => request(app)[method](url).set('Cookie', cookie).set('X-CSRF-Token', csrfToken).send(body);
+    const Blog = mongoose.model('Blog');
+    const published = await Blog.create({ title: 'Published', slug: 'published-blog', status: 'published', publishedAt: new Date('2026-01-01'), author: staff._id });
+    await Blog.create({ title: 'Other', slug: 'other-blog', status: 'draft', author: staff._id });
+    const edited = await send('put', `/api/admin/editorial/blogs/${published._id}`, { title: 'Changed Published', slug: 'changed-published', description: '<h2>Hi</h2>', version: published.__v });
+    expect(edited.status).toBe(200);
+    expect(edited.body.data).toMatchObject({ title: 'Changed Published', slug: 'changed-published', status: 'published', description: '&lt;h2&gt;Hi&lt;/h2&gt;' });
+    const taken = await send('put', `/api/admin/editorial/blogs/${published._id}`, { slug: 'other-blog', version: edited.body.data.__v });
+    expect(taken.status).toBe(409);
+    expect((await send('put', `/api/admin/editorial/blogs/${published._id}`, { slug: 'Bad Slug!', version: edited.body.data.__v })).status).toBe(400);
+
+    const hidden = await send('put', `/api/admin/editorial/blogs/${published._id}/status`, { status: 'draft', version: edited.body.data.__v });
+    expect(hidden.body.data.status).toBe('draft');
+    const shown = await send('put', `/api/admin/editorial/blogs/${published._id}/status`, { status: 'published', version: hidden.body.data.__v });
+    expect(shown.body.data.status).toBe('published');
+    expect(new Date(shown.body.data.publishedAt).toISOString()).toBe('2026-01-01T00:00:00.000Z'); // first publish date kept
+    expect((await send('put', `/api/admin/editorial/blogs/${published._id}/status`, { status: 'published', version: 0 })).status).toBe(409);
+
+    const draft = await send('post', '/api/admin/editorial/blogs', { title: 'Fresh Post' });
+    const firstPublish = await send('put', `/api/admin/editorial/blogs/${draft.body.data._id}/status`, { status: 'published', version: draft.body.data.__v });
+    expect(firstPublish.body.data.publishedAt).toBeTruthy();
+
+    expect((await request(app).delete(`/api/admin/editorial/blogs/${published._id}`).set('Cookie', cookie)).status).toBe(403);
+    expect((await send('delete', `/api/admin/editorial/blogs/${published._id}`)).status).toBe(200);
+    expect((await request(app).get(`/api/admin/editorial/blogs/${published._id}`).set('Cookie', cookie)).status).toBe(404);
+    const list = await request(app).get('/api/admin/editorial/blogs?limit=100').set('Cookie', cookie);
+    expect(list.body.data.some(({ _id }) => _id === String(published._id))).toBe(false);
+    const reuse = await send('post', '/api/admin/editorial/blogs', { title: 'Reused', slug: 'changed-published' });
+    expect(reuse.status).toBe(201);
   });
 
   it('creates and revisions only draft policy pages, retaining bounded edit history', async () => {

@@ -23,11 +23,12 @@ const blogCreate = z.object({
   image: objectId.optional(), seo: z.object({ title: z.string().trim().max(200).optional(), description: z.string().trim().max(500).optional(), image: objectId.optional() }).strict().optional(),
 }).strict();
 const blogUpdate = z.object({
-  title: z.string().trim().min(1).max(200).optional(), category: objectId.nullable().optional(),
+  title: z.string().trim().min(1).max(200).optional(), slug: z.string().trim().toLowerCase().max(200).regex(slugPattern).optional(), category: objectId.nullable().optional(),
   description: z.string().max(100_000).optional(), briefDescription: z.string().trim().max(500).optional(),
   image: objectId.nullable().optional(), seo: z.object({ title: z.string().trim().max(200).optional(), description: z.string().trim().max(500).optional(), image: objectId.nullable().optional() }).strict().optional(),
   version: z.number().int().min(0),
 }).strict();
+const blogStatus = z.object({ status: z.enum(['draft', 'published']), version: z.number().int().min(0) }).strict();
 const pageCreate = z.object({ type: z.enum(PAGE_TYPES), contentHtml: z.string().max(100_000).default('') }).strict();
 const pageUpdate = z.object({ contentHtml: z.string().max(100_000), version: z.number().int().min(0) }).strict();
 const pagePublish = z.object({ contentHtml: z.string().trim().min(1).max(100_000), version: z.number().int().min(0).nullable().optional() }).strict();
@@ -150,7 +151,7 @@ function createRouter(env) {
       if (query.q) filter.$or = [{ title: { $regex: safeRegex(query.q), $options: 'i' } }, { slug: { $regex: safeRegex(query.q), $options: 'i' } }, { briefDescription: { $regex: safeRegex(query.q), $options: 'i' } }];
       const [docs, total] = await Promise.all([
         Blog.find(filter).select('title slug category briefDescription image seo status publishedAt author archivedAt __v createdAt updatedAt')
-          .populate('category', 'name slug').populate('image seo.image', 'filename mimeType variants').sort({ updatedAt: -1, _id: 1 }).skip((query.page - 1) * query.limit).limit(query.limit).lean(),
+          .populate('category', 'name slug').populate('image seo.image', 'filename mimeType variants').sort({ updatedAt: -1, publishedAt: -1, _id: -1 }).skip((query.page - 1) * query.limit).limit(query.limit).lean(),
         Blog.countDocuments(filter),
       ]);
       return paginated(res, { docs, total, page: query.page, limit: query.limit });
@@ -207,7 +208,9 @@ function createRouter(env) {
           if (!exists) throw new AppError('Blog not found', 404, 'NOT_FOUND');
           throw new AppError('Blog changed or is not editable; reload before saving', 409, 'VERSION_CONFLICT');
         }
-        if (current.status !== 'draft') throw new AppError('Published blogs are read-only until a safe publishing workflow exists', 409, 'PUBLISHED_CONTENT_READ_ONLY');
+        if (data.slug && data.slug !== current.slug && await Blog.exists({ slug: data.slug, _id: { $ne: current._id } }).session(session)) {
+          throw new AppError('Another blog already uses that web address', 409, 'DUPLICATE_SLUG');
+        }
         const previous = current.toObject();
         await assertBlogCategory(data.category === null ? null : data.category ?? current.category, session);
         const merged = { ...previous, ...data, seo: data.seo ? { ...previous.seo, ...data.seo } : previous.seo };
@@ -224,8 +227,51 @@ function createRouter(env) {
       return success(res, updated);
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid blog data', 400, 'VALIDATION_ERROR');
+      if (error.code === 11000) return fail(res, 'Another blog already uses that web address', 409, 'DUPLICATE_SLUG');
       next(error);
     }
+  });
+
+  // Show on or hide from the website. The first publish sets the publish date.
+  router.put('/blogs/:id/status', staffAuth, requirePermission('blog.publish'), csrf.session, async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new AppError('Invalid blog ID', 400, 'INVALID_ID');
+      const { status, version } = blogStatus.parse(req.body);
+      const updated = await withAuditedMutation(req, { action: status === 'published' ? 'blog.publish' : 'blog.unpublish', entity: 'blog', entityId: req.params.id, diff: { fields: ['status'] } }, async (session) => {
+        const current = await Blog.findOne({ _id: req.params.id, archivedAt: null }).session(session);
+        if (!current) throw new AppError('Blog not found', 404, 'NOT_FOUND');
+        if (current.__v !== version) throw new AppError('Blog changed; reload before saving', 409, 'VERSION_CONFLICT');
+        current.status = status;
+        if (status === 'published' && !current.publishedAt) current.publishedAt = new Date();
+        current.__v += 1;
+        await current.save({ session });
+        return current;
+      });
+      return success(res, updated);
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Invalid blog status', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  // Delete removes the post from the admin list and the website (kept archived for the audit trail).
+  router.delete('/blogs/:id', staffAuth, requirePermission('blog.delete'), csrf.session, async (req, res, next) => {
+    try {
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new AppError('Invalid blog ID', 400, 'INVALID_ID');
+      await withAuditedMutation(req, { action: 'blog.delete', entity: 'blog', entityId: req.params.id, diff: { fields: ['archivedAt'] } }, async (session) => {
+        const current = await Blog.findOne({ _id: req.params.id, archivedAt: null }).session(session);
+        if (!current) throw new AppError('Blog not found', 404, 'NOT_FOUND');
+        const previous = current.toObject();
+        current.archivedAt = new Date();
+        current.status = 'draft';
+        current.slug = `${current.slug}-deleted-${String(current._id).slice(-6)}`.slice(0, 220); // frees the address for reuse
+        current.image = null;
+        current.seo = { ...(previous.seo || {}), image: null };
+        await current.save({ session });
+        await syncBlogAssets(previous, current, current._id, session);
+      });
+      return success(res, { deleted: true });
+    } catch (error) { next(error); }
   });
 
   router.get('/pages', staffAuth, requirePermission('page.view'), async (_req, res, next) => {

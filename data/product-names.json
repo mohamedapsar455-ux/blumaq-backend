@@ -1,0 +1,592 @@
+[
+ {
+  "sku": "18DP2331",
+  "oldName": "Traditional Bangle",
+  "name": "Cascading Diamond Drops Bangle"
+ },
+ {
+  "sku": "18DP3479",
+  "oldName": "Traditional Bangle",
+  "name": "Marquise Link Diamond Bangle"
+ },
+ {
+  "sku": "18DP7148",
+  "oldName": "Traditional Bangle",
+  "name": "Octagon Cluster Diamond Cuff"
+ },
+ {
+  "sku": "18DP8259",
+  "oldName": "Traditional Bangle",
+  "name": "Pavé Barrel Diamond Bangle"
+ },
+ {
+  "sku": "22DP7623",
+  "oldName": "Traditional Bangle",
+  "name": "Paisley Vine Diamond Bangle"
+ },
+ {
+  "sku": "22DP8870",
+  "oldName": "Traditional Bangle",
+  "name": "Solitaire Station Diamond Bangle"
+ },
+ {
+  "sku": "18DR1584",
+  "oldName": "Traditional Bracelet",
+  "name": "Heart Marquise Diamond Bracelet"
+ },
+ {
+  "sku": "18DR1756",
+  "oldName": "Traditional Bracelet",
+  "name": "Butterfly Chain Diamond Bracelet"
+ },
+ {
+  "sku": "18DR3415",
+  "oldName": "Traditional Bracelet",
+  "name": "Trillion Trio Diamond Bracelet"
+ },
+ {
+  "sku": "18DR6899",
+  "oldName": "Traditional Bracelet",
+  "name": "Origami Crane Diamond Bracelet"
+ },
+ {
+  "sku": "18DR7484",
+  "oldName": "Traditional Bracelet",
+  "name": "Butterfly Charm Diamond Bracelet"
+ },
+ {
+  "sku": "18DR8303",
+  "oldName": "Traditional Bracelet",
+  "name": "Triple Cluster Diamond Bracelet"
+ },
+ {
+  "sku": "18DR8381",
+  "oldName": "Traditional Bracelet",
+  "name": "Feather Leaf Diamond Bracelet"
+ },
+ {
+  "sku": "18DR9774",
+  "oldName": "Traditional Bracelet",
+  "name": "Twin Cluster Crossover Bracelet"
+ },
+ {
+  "sku": "18DE1710",
+  "oldName": "Traditional Earring",
+  "name": "Starburst Frame Diamond Earrings"
+ },
+ {
+  "sku": "18DE1784",
+  "oldName": "Traditional Earring",
+  "name": "Swirl Star Drop Earrings"
+ },
+ {
+  "sku": "18DE2365",
+  "oldName": "Traditional Earring",
+  "name": "Peacock Fan Drop Earrings"
+ },
+ {
+  "sku": "18DE3032",
+  "oldName": "Traditional Earring",
+  "name": "Open Rhombus Diamond Earrings"
+ },
+ {
+  "sku": "18DE3051",
+  "oldName": "Traditional Earring",
+  "name": "Petal Cluster Diamond Earrings"
+ },
+ {
+  "sku": "18DE4619",
+  "oldName": "Traditional Earring",
+  "name": "Triangle Swirl Diamond Earrings"
+ },
+ {
+  "sku": "18DE5308",
+  "oldName": "Traditional Earring",
+  "name": "Teardrop Halo Drop Earrings"
+ },
+ {
+  "sku": "18DE6741",
+  "oldName": "Traditional Earring",
+  "name": "Leaf Wing Diamond Earrings"
+ },
+ {
+  "sku": "18DE6788",
+  "oldName": "Traditional Earring",
+  "name": "Chevron Diamond Earrings"
+ },
+ {
+  "sku": "18DE6934",
+  "oldName": "Traditional Earring",
+  "name": "Paisley Swirl Diamond Earrings"
+ },
+ {
+  "sku": "18DE8048",
+  "oldName": "Traditional Earring",
+  "name": "Four-Point Star Earrings"
+ },
+ {
+  "sku": "18DE9131",
+  "oldName": "Traditional Earring",
+  "name": "Starburst Drop Earrings"
+ },
+ {
+  "sku": "18DE9314",
+  "oldName": "Traditional Earring",
+  "name": "Curved Wave Diamond Earrings"
+ },
+ {
+  "sku": "18DE9634",
+  "oldName": "Traditional Earring",
+  "name": "Cluster Huggie Hoop Earrings"
+ },
+ {
+  "sku": "18DE9907",
+  "oldName": "Traditional Earring",
+  "name": "S-Curve Twin Cluster Earrings"
+ },
+ {
+  "sku": "22DE1436",
+  "oldName": "Traditional Earring",
+  "name": "Temple Blossom Cluster Earrings"
+ },
+ {
+  "sku": "22DE2386",
+  "oldName": "Traditional Earring",
+  "name": "Blossom Drop Diamond Earrings"
+ },
+ {
+  "sku": "22DE2460",
+  "oldName": "Traditional Earring",
+  "name": "Kolam Cross Diamond Earrings"
+ },
+ {
+  "sku": "22DE2762",
+  "oldName": "Traditional Earring",
+  "name": "Floral Dangle Diamond Earrings"
+ },
+ {
+  "sku": "22DE3962",
+  "oldName": "Traditional Earring",
+  "name": "Four-Petal Diamond Studs"
+ },
+ {
+  "sku": "22DE4126",
+  "oldName": "Traditional Earring",
+  "name": "Snowflake Star Diamond Studs"
+ },
+ {
+  "sku": "22DE5300",
+  "oldName": "Traditional Earring",
+  "name": "Geometric Cluster Drop Earrings"
+ },
+ {
+  "sku": "22DE6275",
+  "oldName": "Traditional Earring",
+  "name": "Double Flower Drop Earrings"
+ },
+ {
+  "sku": "22DE6797",
+  "oldName": "Traditional Earring",
+  "name": "Trefoil Diamond Studs"
+ },
+ {
+  "sku": "22DE7073",
+  "oldName": "Traditional Earring",
+  "name": "Star Flower Drop Studs"
+ },
+ {
+  "sku": "22DE7689",
+  "oldName": "Traditional Earring",
+  "name": "Flower Fan Drop Earrings"
+ },
+ {
+  "sku": "22DE7851",
+  "oldName": "Traditional Earring",
+  "name": "Vine Cluster Diamond Earrings"
+ },
+ {
+  "sku": "22DE8387",
+  "oldName": "Traditional Earring",
+  "name": "Four-Leaf Petal Studs"
+ },
+ {
+  "sku": "22DE9014",
+  "oldName": "Traditional Earring",
+  "name": "Cascade Cluster Diamond Earrings"
+ },
+ {
+  "sku": "22DE9403",
+  "oldName": "Traditional Earring",
+  "name": "Sunburst Diamond Studs"
+ },
+ {
+  "sku": "18DJ1459",
+  "oldName": "Traditional Jumkha",
+  "name": "Swirl Cage Pearl Jhumka"
+ },
+ {
+  "sku": "18DJ1862",
+  "oldName": "Traditional Jumkha",
+  "name": "Birdcage Pearl Jhumka"
+ },
+ {
+  "sku": "18DJ1943",
+  "oldName": "Traditional Jumkha",
+  "name": "Ruby Drop Dome Jhumka"
+ },
+ {
+  "sku": "18DJ2595",
+  "oldName": "Traditional Jumkha",
+  "name": "Petal Bell Diamond Jhumka"
+ },
+ {
+  "sku": "18DJ4329",
+  "oldName": "Traditional Jumkha",
+  "name": "Tiered Diamond Dome Jhumka"
+ },
+ {
+  "sku": "18DJ4904",
+  "oldName": "Traditional Jumkha",
+  "name": "Golden Pearl Lattice Jhumka"
+ },
+ {
+  "sku": "18DJ5553",
+  "oldName": "Traditional Jumkha",
+  "name": "Crescent Petal Jhumka"
+ },
+ {
+  "sku": "18DJ6002",
+  "oldName": "Traditional Jumkha",
+  "name": "Lotus Crown Jhumka"
+ },
+ {
+  "sku": "18DJ8272",
+  "oldName": "Traditional Jumkha",
+  "name": "Leaf Spray Cage Jhumka"
+ },
+ {
+  "sku": "18DJ9705",
+  "oldName": "Traditional Jumkha",
+  "name": "Crescent Lattice Bead Jhumka"
+ },
+ {
+  "sku": "18DN1508",
+  "oldName": "Traditional Necklace",
+  "name": "Emerald Lotus Diamond Necklace"
+ },
+ {
+  "sku": "18DN1572",
+  "oldName": "Traditional Necklace",
+  "name": "Emerald V Diamond Necklace"
+ },
+ {
+  "sku": "18DN2136",
+  "oldName": "Traditional Necklace",
+  "name": "Teardrop Sunburst Diamond Necklace"
+ },
+ {
+  "sku": "18DN3619",
+  "oldName": "Traditional Necklace",
+  "name": "Halo Solitaire Drop Necklace"
+ },
+ {
+  "sku": "18DN3835",
+  "oldName": "Traditional Necklace",
+  "name": "Delicate Drops Diamond Necklace"
+ },
+ {
+  "sku": "18DN4224",
+  "oldName": "Traditional Necklace",
+  "name": "Leaf Vine Diamond Collar"
+ },
+ {
+  "sku": "18DN4836",
+  "oldName": "Traditional Necklace",
+  "name": "Scroll Link Diamond Choker"
+ },
+ {
+  "sku": "18DN6632",
+  "oldName": "Traditional Necklace",
+  "name": "Sapphire Teardrop Floral Necklace"
+ },
+ {
+  "sku": "18DN6839",
+  "oldName": "Traditional Necklace",
+  "name": "Lace Fan Diamond Necklace"
+ },
+ {
+  "sku": "18DN7681",
+  "oldName": "Traditional Necklace",
+  "name": "Diamond Lace Bib Necklace"
+ },
+ {
+  "sku": "18DN7812",
+  "oldName": "Traditional Necklace",
+  "name": "Wing Medallion Diamond Necklace"
+ },
+ {
+  "sku": "18DN8038",
+  "oldName": "Traditional Necklace",
+  "name": "Twin Tassel Lariat Necklace"
+ },
+ {
+  "sku": "18DN9012",
+  "oldName": "Traditional Necklace",
+  "name": "Swirl Bouquet Diamond Necklace"
+ },
+ {
+  "sku": "22DN1527",
+  "oldName": "Traditional Necklace",
+  "name": "Station Chain Cluster Drop Necklace"
+ },
+ {
+  "sku": "18NP6401",
+  "oldName": "Traditional Nosepin",
+  "name": "Clover Trio Diamond Nose Pin"
+ },
+ {
+  "sku": "22NP1262",
+  "oldName": "Traditional Nosepin",
+  "name": "Petal Star Diamond Nose Pin"
+ },
+ {
+  "sku": "22NP1473",
+  "oldName": "Traditional Nosepin",
+  "name": "Petite Solitaire Nose Pin"
+ },
+ {
+  "sku": "22NP3276",
+  "oldName": "Traditional Nosepin",
+  "name": "Classic Solitaire Diamond Nose Pin"
+ },
+ {
+  "sku": "22NP5019",
+  "oldName": "Traditional Nosepin",
+  "name": "Seven-Stone Flower Nose Pin"
+ },
+ {
+  "sku": "22NP5109",
+  "oldName": "Traditional Nosepin",
+  "name": "Three-Stone Bar Nose Pin"
+ },
+ {
+  "sku": "22NP5189",
+  "oldName": "Traditional Nosepin",
+  "name": "Triangle Cluster Nose Pin"
+ },
+ {
+  "sku": "22NP8418",
+  "oldName": "Traditional Nosepin",
+  "name": "Star Solitaire Nose Pin"
+ },
+ {
+  "sku": "18DP1602",
+  "oldName": "Traditional Pendent",
+  "name": "Twin Blossom Swirl Pendant"
+ },
+ {
+  "sku": "18DP1907",
+  "oldName": "Traditional Pendent",
+  "name": "Rhombus Cluster Diamond Pendant"
+ },
+ {
+  "sku": "18DP1931",
+  "oldName": "Traditional Pendent",
+  "name": "Paisley Swirl Diamond Pendant"
+ },
+ {
+  "sku": "18DP2245",
+  "oldName": "Traditional Pendent",
+  "name": "Sunray Oval Diamond Pendant"
+ },
+ {
+  "sku": "18DP2854",
+  "oldName": "Traditional Pendent",
+  "name": "Flame Leaf Diamond Pendant"
+ },
+ {
+  "sku": "18DP4316",
+  "oldName": "Traditional Pendent",
+  "name": "Marquise Halo Layered Pendant"
+ },
+ {
+  "sku": "18DP4571",
+  "oldName": "Traditional Pendent",
+  "name": "Leaf Sprig Diamond Pendant"
+ },
+ {
+  "sku": "18DP4975",
+  "oldName": "Traditional Pendent",
+  "name": "Ruby Mandala Diamond Pendant"
+ },
+ {
+  "sku": "18DP5843",
+  "oldName": "Traditional Pendent",
+  "name": "Three Leaf Branch Pendant"
+ },
+ {
+  "sku": "18DP7804",
+  "oldName": "Traditional Pendent",
+  "name": "Teardrop Bezel Halo Pendant"
+ },
+ {
+  "sku": "18DP9380",
+  "oldName": "Traditional Pendent",
+  "name": "Lotus Chandelier Diamond Pendant"
+ },
+ {
+  "sku": "18DP9996",
+  "oldName": "Traditional Pendent",
+  "name": "Scrollwork Cluster Pendant"
+ },
+ {
+  "sku": "18LR1586",
+  "oldName": "Traditional Ring",
+  "name": "Pavé Leaf Diamond Ring"
+ },
+ {
+  "sku": "18LR2707",
+  "oldName": "Traditional Ring",
+  "name": "Twin Tulip Diamond Ring"
+ },
+ {
+  "sku": "18LR4255",
+  "oldName": "Traditional Ring",
+  "name": "Open Star Diamond Ring"
+ },
+ {
+  "sku": "18LR5539",
+  "oldName": "Traditional Ring",
+  "name": "Blossom Wave Diamond Ring"
+ },
+ {
+  "sku": "18LR5966",
+  "oldName": "Traditional Ring",
+  "name": "Butterfly Leaf Wrap Ring"
+ },
+ {
+  "sku": "18LR6155",
+  "oldName": "Traditional Ring",
+  "name": "Ruby Oval Diamond Ring"
+ },
+ {
+  "sku": "18LR6159",
+  "oldName": "Traditional Ring",
+  "name": "Layered Marquise Diamond Ring"
+ },
+ {
+  "sku": "18LR6913",
+  "oldName": "Traditional Ring",
+  "name": "Four-Point Star Diamond Ring"
+ },
+ {
+  "sku": "18LR8434",
+  "oldName": "Traditional Ring",
+  "name": "Golden Petal Flower Ring"
+ },
+ {
+  "sku": "18LR9728",
+  "oldName": "Traditional Ring",
+  "name": "Twisted Wave Diamond Ring"
+ },
+ {
+  "sku": "22GR1049",
+  "oldName": "Traditional Ring",
+  "name": "Six-Stone Grid Diamond Ring"
+ },
+ {
+  "sku": "22GR1072",
+  "oldName": "Traditional Ring",
+  "name": "Hexagon Cluster Diamond Ring"
+ },
+ {
+  "sku": "22GR2447",
+  "oldName": "Traditional Ring",
+  "name": "Ridged Solitaire Diamond Ring"
+ },
+ {
+  "sku": "22GR4151",
+  "oldName": "Traditional Ring",
+  "name": "Classic Three-Stone Diamond Ring"
+ },
+ {
+  "sku": "22GR5570",
+  "oldName": "Traditional Ring",
+  "name": "Twin Row Diamond Ring"
+ },
+ {
+  "sku": "22GR7314",
+  "oldName": "Traditional Ring",
+  "name": "Diamond Lattice Band Ring"
+ },
+ {
+  "sku": "22GR8963",
+  "oldName": "Traditional Ring",
+  "name": "Nine-Stone Square Diamond Ring"
+ },
+ {
+  "sku": "22GR9580",
+  "oldName": "Traditional Ring",
+  "name": "Three-Stone Chevron Band Ring"
+ },
+ {
+  "sku": "22LR1423",
+  "oldName": "Traditional Ring",
+  "name": "Four-Stone Cross Diamond Ring"
+ },
+ {
+  "sku": "22LR1652",
+  "oldName": "Traditional Ring",
+  "name": "Five-Stone Cross Diamond Ring"
+ },
+ {
+  "sku": "22LR2702",
+  "oldName": "Traditional Ring",
+  "name": "Swirl Cluster Diamond Ring"
+ },
+ {
+  "sku": "22LR3646",
+  "oldName": "Traditional Ring",
+  "name": "Asymmetric Cluster Diamond Ring"
+ },
+ {
+  "sku": "22LR4918",
+  "oldName": "Traditional Ring",
+  "name": "Flower Solitaire Diamond Ring"
+ },
+ {
+  "sku": "22LR5121",
+  "oldName": "Traditional Ring",
+  "name": "Navaratna Square Ring"
+ },
+ {
+  "sku": "22LR5747",
+  "oldName": "Traditional Ring",
+  "name": "Clover Cross Diamond Ring"
+ },
+ {
+  "sku": "22LR5912",
+  "oldName": "Traditional Ring",
+  "name": "Star Cluster Statement Ring"
+ },
+ {
+  "sku": "22LR8609",
+  "oldName": "Traditional Ring",
+  "name": "Twin Flower Bypass Ring"
+ },
+ {
+  "sku": "22NL5597",
+  "oldName": "Traditional Ring",
+  "name": "Navaratna Wave Ring"
+ },
+ {
+  "sku": "22NL8841",
+  "oldName": "Traditional Ring",
+  "name": "Navaratna Twist Ring"
+ },
+ {
+  "sku": "22NR1436",
+  "oldName": "Traditional Ring",
+  "name": "Navaratna Classic Ring"
+ }
+]

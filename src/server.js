@@ -6,6 +6,7 @@ const { createApp } = require('./app');
 const { logger } = require('./utils/logger');
 const { repriceFormulaProducts } = require('./services/product-pricing.service');
 const { importLegacyBlogs } = require('./services/legacy-blogs.service');
+const { applyProductNames } = require('./services/product-names.service');
 
 // Listing prices are stored on each product. Recalculate them from the formula when the server starts
 // (so a deploy with a pricing change takes effect at once) and every 15 minutes, which also picks up
@@ -39,6 +40,10 @@ async function start() {
         importLegacyBlogs()
           .then((result) => { if (result.imported || result.failed.length) logger.info({ ...result, failed: result.failed.length }, 'Imported legacy blog posts'); })
           .catch((error) => logger.error({ err: error.message }, 'Importing legacy blog posts failed'));
+        // Gives each product its descriptive name once; names staff have changed are kept.
+        applyProductNames()
+          .then((result) => { if (result.renamed) logger.info(result, 'Applied descriptive product names'); })
+          .catch((error) => logger.error({ err: error.message }, 'Applying product names failed'));
         setInterval(() => repriceStoredPrices('schedule'), REPRICE_EVERY_MS).unref();
       })
       .catch((error) => {
