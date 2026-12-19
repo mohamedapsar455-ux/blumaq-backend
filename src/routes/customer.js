@@ -9,6 +9,7 @@ const User = require('../models/User');
 const Session = require('../models/Session');
 const Cart = require('../models/Cart');
 const Wishlist = require('../models/Wishlist');
+const GuestWishlist = require('../models/GuestWishlist');
 const Order = require('../models/Order');
 const Product = require('../models/Product');
 const { success, created, fail, paginated } = require('../utils/response');
@@ -194,6 +195,26 @@ function createRouter(env) {
   router.get('/wishlist', customerAuth, async (req, res, next) => {
     try { const list = await Wishlist.findOne({ user: req.customer._id }).populate({ path: 'items.product', match: publicProduct, select: 'sku slug name pricePaise thumbnail images status isActive' }).lean(); return success(res, (list?.items || []).filter((item) => item.product)); }
     catch (error) { next(error); }
+  });
+  // Visitors who are not signed in: store their wishlist under a random browser ID so the admin
+  // "Product In Wishlist" report counts it. An empty list removes the record (e.g. after sign-in).
+  const guestWishlistLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: Number(env.GUEST_WISHLIST_LIMIT) || 120, standardHeaders: true, legacyHeaders: false });
+  router.put('/wishlist/guest', guestWishlistLimit, async (req, res, next) => {
+    try {
+      const input = z.object({
+        guestId: z.string().regex(/^[A-Za-z0-9-]{20,80}$/),
+        products: z.array(z.string().regex(/^[a-f\d]{24}$/i)).max(200),
+      }).strict().parse(req.body);
+      const unique = [...new Set(input.products)];
+      if (!unique.length) { await GuestWishlist.deleteOne({ guestId: input.guestId }); return success(res, { saved: 0 }); }
+      const available = await Product.find({ _id: { $in: unique }, ...publicProduct }).select('_id').lean();
+      const availableIds = new Set(available.map((product) => String(product._id)));
+      const current = await GuestWishlist.findOne({ guestId: input.guestId }).select('items').lean();
+      const addedAt = new Map((current?.items || []).map((item) => [String(item.product), item.addedAt]));
+      const items = unique.filter((id) => availableIds.has(id)).map((product) => ({ product, addedAt: addedAt.get(product) || new Date() }));
+      await GuestWishlist.updateOne({ guestId: input.guestId }, { $set: { items, expiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000) } }, { upsert: true, runValidators: true });
+      return success(res, { saved: items.length });
+    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid wishlist', 400, 'VALIDATION_ERROR'); next(error); }
   });
   router.put('/wishlist', customerAuth, async (req, res, next) => {
     try {

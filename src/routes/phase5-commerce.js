@@ -51,8 +51,11 @@ function createRouter(env) {
       }
       const direction = -1;
       const rows = await Wishlist.aggregate([
+        // Signed-in customers' wishlists plus anonymous visitors' (guest_wishlists), one count per person.
+        { $project: { owner: { $concat: ['user:', { $toString: '$user' }] }, items: 1 } },
+        { $unionWith: { coll: 'guest_wishlists', pipeline: [{ $project: { owner: { $concat: ['guest:', '$guestId'] }, items: 1 } }] } },
         { $unwind: '$items' },
-        { $group: { _id: { product: '$items.product', user: '$user' }, lastSavedAt: { $max: '$items.addedAt' } } },
+        { $group: { _id: { product: '$items.product', user: '$owner' }, lastSavedAt: { $max: '$items.addedAt' } } },
         { $group: { _id: '$_id.product', wishlistCount: { $sum: 1 }, lastSavedAt: { $max: '$lastSavedAt' } } },
         { $lookup: { from: 'products', localField: '_id', foreignField: '_id', as: 'product' } },
         { $unwind: '$product' },

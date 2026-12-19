@@ -11,6 +11,7 @@ module.exports = {
   Payment: require('./Payment'),
   Cart: require('./Cart'),
   Wishlist: require('./Wishlist'),
+  GuestWishlist: require('./GuestWishlist'),
   Coupon: require('./Coupon'),
   CouponRedemption: require('./CouponRedemption'),
   Banner: require('./Banner'),
