@@ -119,6 +119,36 @@ function createRouter(env) {
     } catch (error) { next(error); }
   });
 
+  // Every website form in one list (general + product enquiries), newest first. Each row has `type`
+  // so the admin can update its status through /:type/:id/status.
+  router.get('/all', ...read, validate(listSchema), async (req, res, next) => {
+    try {
+      const { q = '', status, page, limit } = req.validated.query;
+      const match = {};
+      if (status) match.status = status;
+      if (q) {
+        const term = safeRegex(q);
+        match.$or = ['name', 'phone', 'email', 'message', 'productSnapshot.sku', 'productSnapshot.name'].map((field) => ({ [field]: { $regex: term, $options: 'i' } }));
+      }
+      const project = (projection) => Object.fromEntries(projection.split(' ').map((field) => [field, 1]));
+      const [result] = await Enquiry.aggregate([
+        { $project: project(fields) },
+        { $addFields: { type: 'general' } },
+        { $unionWith: { coll: ProductEnquiry.collection.name, pipeline: [
+          { $project: project(productFields) },
+          { $addFields: { type: 'product', phone: { $ifNull: ['$phone', '$mobile'] } } },
+        ] } },
+        { $match: match },
+        { $facet: {
+          docs: [{ $sort: { createdAt: -1, _id: 1 } }, { $skip: (page - 1) * limit }, { $limit: limit }],
+          count: [{ $count: 'total' }],
+        } },
+      ]);
+      const docs = (result?.docs || []).map((doc) => withSource(doc, doc.type));
+      return paginated(res, { docs, total: result?.count?.[0]?.total || 0, page, limit });
+    } catch (error) { next(error); }
+  });
+
   for (const type of ['general', 'product']) {
     const Model = type === 'general' ? Enquiry : ProductEnquiry;
     const projection = type === 'general' ? fields : productFields;

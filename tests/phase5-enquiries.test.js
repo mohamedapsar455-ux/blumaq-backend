@@ -38,6 +38,19 @@ describe('Phase 5 enquiry admin APIs', () => {
     expect(product.status).toBe(200); expect(product.body.data[0].productSnapshot.sku).toBe('SYN-01');
   });
 
+  it('lists every website form, product enquiries included, in one newest-first list', async () => {
+    await mongoose.model('ProductEnquiry').create({ product: new mongoose.Types.ObjectId(), productSnapshot: { sku: 'ALL-02', name: 'Cart Ring' }, name: 'Cart Lead', mobile: '9000000009', message: '' });
+    expect((await request(app).get('/api/admin/enquiries/all')).status).toBe(401);
+    const all = await request(app).get('/api/admin/enquiries/all?limit=50').set('Cookie', cookie);
+    expect(all.status).toBe(200);
+    const cart = all.body.data.find((row) => row.name === 'Cart Lead');
+    expect(cart).toMatchObject({ type: 'product', source: 'product_enquiry', phone: '9000000009', productSnapshot: { sku: 'ALL-02' } });
+    expect(all.body.data.some((row) => row.type === 'general')).toBe(true);
+    expect(all.body.data[0].name).toBe('Cart Lead');
+    const search = await request(app).get('/api/admin/enquiries/all?q=ALL-02').set('Cookie', cookie);
+    expect(search.body.data.map((row) => row.name)).toEqual(['Cart Lead']);
+  });
+
   it('audits status transitions and rejects stale enquiry versions', async () => {
     const enquiry = await mongoose.model('Enquiry').create({ name: 'Status Lead', message: 'Please call' });
     const changed = await request(app).patch(`/api/admin/enquiries/general/${enquiry._id}/status`).set('Cookie', cookie).set('X-CSRF-Token', csrfToken).send({ status: 'resolved', version: enquiry.__v });
