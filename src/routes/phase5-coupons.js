@@ -9,12 +9,9 @@ const { withAuditedMutation } = require('../services/audit.service');
 const { success, created, paginated, fail } = require('../utils/response');
 
 /*
- * Coupons are manageable as inactive drafts only. The current schema does not
- * establish percentage units, eligible-base calculation, stacking/ordering,
- * rounding, customer-limit identity semantics, usage-count timing, or how
- * product/category applicability is combined. This router deliberately does
- * not activate coupons or calculate/apply discounts; those decisions remain
- * required before checkout or publication behavior can be implemented.
+ * Admin coupon management. New coupons start inactive; staff activate them when ready.
+ * Units: flat `value` is paise, percentage `value` is a percent (0–100). How a discount is
+ * calculated and redeemed is documented in services/coupon.service.js.
  */
 const PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 100;
@@ -44,7 +41,9 @@ const couponFields = {
 };
 const createSchema = z.object({
   body: z.object({ ...couponFields, code: codeValue, discountType: z.enum(['flat', 'percentage']), value: couponFields.value.unwrap() })
-    .strict().refine((value) => !value.startsAt || !value.expiresAt || value.startsAt < value.expiresAt, 'startsAt must precede expiresAt'),
+    .strict().refine((value) => !value.startsAt || !value.expiresAt || value.startsAt < value.expiresAt, 'startsAt must precede expiresAt')
+    .refine((value) => value.discountType !== 'percentage' || value.value <= 100, 'A percentage discount must be between 0 and 100')
+    .refine((value) => value.discountType !== 'flat' || Number.isInteger(value.value), 'A flat discount must be a whole number of paise'),
   query: z.object({}).strict(), params: z.object({}).strict(),
 }).strict();
 const updateSchema = z.object({
@@ -116,24 +115,66 @@ function createRouter(env) {
         ...(fields.applicableProducts ? { applicableProducts: fields.applicableProducts.map((id) => new mongoose.Types.ObjectId(id)) } : {}),
         ...(fields.applicableCategories ? { applicableCategories: fields.applicableCategories.map((id) => new mongoose.Types.ObjectId(id)) } : {}),
       };
+      const current = await Coupon.findOne({ _id: req.validated.params.id, archivedAt: null }).select('discountType value startsAt expiresAt').lean();
+      if (!current) return fail(res, 'Coupon not found', 404, 'NOT_FOUND');
+      const type = fields.discountType || current.discountType;
+      const value = fields.value ?? current.value;
+      if (type === 'percentage' && value > 100) return fail(res, 'A percentage discount must be between 0 and 100', 400, 'VALIDATION_ERROR');
+      if (type === 'flat' && !Number.isInteger(value)) return fail(res, 'A flat discount must be a whole number of paise', 400, 'VALIDATION_ERROR');
+      const startsAt = fields.startsAt || current.startsAt; const expiresAt = fields.expiresAt || current.expiresAt;
+      if (startsAt && expiresAt && startsAt >= expiresAt) return fail(res, 'startsAt must precede expiresAt', 400, 'VALIDATION_ERROR');
       const doc = await withAuditedMutation(req, {
-        action: 'coupon.update_draft', entity: 'coupon', diff: { fields: Object.keys(fields) },
+        action: 'coupon.update', entity: 'coupon', diff: { fields: Object.keys(fields) },
       }, (session) => Coupon.findOneAndUpdate(
-        { _id: req.validated.params.id, status: 'inactive', archivedAt: null, __v: version },
+        { _id: req.validated.params.id, archivedAt: null, __v: version },
         { $set: updates, $inc: { __v: 1 } },
         { returnDocument: 'after', runValidators: true, session, select: DTO_FIELDS },
       ));
-      if (!doc) {
-        const exists = await Coupon.exists({ _id: req.validated.params.id, archivedAt: null });
-        const inactive = exists && await Coupon.exists({ _id: req.validated.params.id, status: 'inactive', archivedAt: null });
-        return fail(res, !exists ? 'Coupon not found' : !inactive ? 'Only inactive coupon drafts can be edited' : 'Coupon changed; refresh and try again',
-          !exists ? 404 : 409, !exists ? 'NOT_FOUND' : !inactive ? 'COUPON_NOT_EDITABLE' : 'VERSION_CONFLICT');
-      }
+      if (!doc) return fail(res, 'Coupon changed; refresh and try again', 409, 'VERSION_CONFLICT');
       return success(res, dto(doc));
     } catch (error) {
       if (error.code === 11000) return fail(res, 'A coupon with this code already exists', 409, 'COUPON_CODE_CONFLICT');
       next(error);
     }
+  });
+
+  const idParams = z.object({ id: z.string().refine((value) => mongoose.Types.ObjectId.isValid(value), 'Invalid coupon ID') }).strict();
+
+  router.put('/:id/status', ...write('coupon.update'), validate(z.object({
+    body: z.object({ status: z.enum(['active', 'inactive']), version: z.number().int().min(0) }).strict(),
+    query: z.object({}).strict(), params: idParams,
+  }).strict()), async (req, res, next) => {
+    try {
+      const { status, version } = req.validated.body;
+      const doc = await withAuditedMutation(req, {
+        action: status === 'active' ? 'coupon.activate' : 'coupon.deactivate', entity: 'coupon', diff: { status },
+      }, (session) => Coupon.findOneAndUpdate(
+        { _id: req.validated.params.id, archivedAt: null, __v: version },
+        { $set: { status }, $inc: { __v: 1 } },
+        { returnDocument: 'after', session, select: DTO_FIELDS },
+      ));
+      if (!doc) {
+        const exists = await Coupon.exists({ _id: req.validated.params.id, archivedAt: null });
+        return fail(res, exists ? 'Coupon changed; refresh and try again' : 'Coupon not found', exists ? 409 : 404, exists ? 'VERSION_CONFLICT' : 'NOT_FOUND');
+      }
+      return success(res, dto(doc));
+    } catch (error) { next(error); }
+  });
+
+  // Archived, not erased, so past orders keep a valid reference.
+  router.delete('/:id', ...write('coupon.delete'), validate(z.object({
+    body: z.any().optional(), query: z.object({}).strict(), params: idParams,
+  }).strict()), async (req, res, next) => {
+    try {
+      const current = await Coupon.findOne({ _id: req.validated.params.id, archivedAt: null }).select('code').lean();
+      if (!current) return fail(res, 'Coupon not found', 404, 'NOT_FOUND');
+      // Free the code for reuse; orders keep their own copy of the code they used.
+      const archivedCode = `${current.code}-DELETED-${String(current._id).slice(-6).toUpperCase()}`;
+      const doc = await withAuditedMutation(req, { action: 'coupon.delete', entity: 'coupon', diff: { archived: true, code: current.code } },
+        (session) => Coupon.findOneAndUpdate({ _id: current._id, archivedAt: null }, { $set: { archivedAt: new Date(), status: 'inactive', code: archivedCode } }, { returnDocument: 'after', session }));
+      if (!doc) return fail(res, 'Coupon not found', 404, 'NOT_FOUND');
+      return success(res, { deleted: true });
+    } catch (error) { next(error); }
   });
 
   return router;

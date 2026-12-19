@@ -99,3 +99,41 @@ describe('order enquiry checkout', () => {
     expect(await mongoose.model('Order').countDocuments({ 'customerSnapshot.phone': '9000000001', storePickup: false, 'shippingAddress.line1': { $exists: false } })).toBe(0);
   });
 });
+
+describe('coupons at checkout', () => {
+  const coupon = (fields) => mongoose.model('Coupon').create({ status: 'active', perCustomerLimit: 1, ...fields });
+
+  it('lists live coupons and applies a capped percentage discount in the quote', async () => {
+    await coupon({ code: 'TEN', title: 'Ten percent', discountType: 'percentage', value: 10, maxDiscountPaise: 500_000 });
+    await coupon({ code: 'OFFLINE', discountType: 'flat', value: 100, status: 'inactive' });
+    await coupon({ code: 'OLD', discountType: 'flat', value: 100, expiresAt: new Date(Date.now() - 1000) });
+    const list = await request(app).get('/api/customer/coupons');
+    expect(list.body.data.map((row) => row.code)).toEqual(['TEN']);
+    expect(list.body.data[0].description).toBe('10% off (up to ₹5,000)');
+
+    const quote = await request(app).post('/api/customer/cart/quote').set('Origin', SITE).send({ items: [cartItem()], couponCode: 'ten' });
+    expect(quote.body.data).toMatchObject({ subtotalPaise: 10_000_000, discountPaise: 500_000, totalPaise: 9_500_000, coupon: { code: 'TEN' } });
+    const bad = await request(app).post('/api/customer/cart/quote').set('Origin', SITE).send({ items: [cartItem()], couponCode: 'OFFLINE' });
+    expect(bad.body.data).toMatchObject({ discountPaise: 0, totalPaise: 10_000_000, couponError: 'This coupon code is not valid or has expired' });
+  });
+
+  it('applies the coupon to the order, counts usage and enforces limits', async () => {
+    await coupon({ code: 'FLAT1000', discountType: 'flat', value: 100_000, minOrderPaise: 1_000_000, usageLimit: 2 });
+    const place = (phone) => request(app).post('/api/customer/order-enquiry').set('Origin', SITE).send({
+      items: [cartItem()], contact: { ...contact, phone }, storePickup: true, couponCode: 'FLAT1000', idempotencyKey: key(),
+    });
+    const first = await place('9111111111');
+    expect(first.status).toBe(201);
+    const order = await mongoose.model('Order').findOne({ orderNo: first.body.data.orderNo }).lean();
+    expect(order.coupon).toMatchObject({ code: 'FLAT1000', discountPaise: 100_000 });
+    expect(order.totals).toMatchObject({ subtotal: 10_000_000, discount: 100_000, grandTotal: 9_900_000 });
+
+    const again = await place('9111111111');
+    expect(again.status).toBe(400);
+    expect(again.body.error.message).toBe('You have already used this coupon');
+    expect((await place('9222222222')).status).toBe(201);
+    const third = await place('9333333333');
+    expect(third.body.error.message).toBe('This coupon has been fully redeemed');
+    expect((await mongoose.model('Coupon').findOne({ code: 'FLAT1000' })).usedCount).toBe(2);
+  });
+});

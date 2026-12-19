@@ -91,8 +91,25 @@ describe('Admin coupon draft management', () => {
 
     const active = await mongoose.model('Coupon').findOne({ code: 'ACTIVE5' }).lean();
     const activeUpdate = await request(app).put(`/api/admin/coupons/${active._id}`).set('Cookie', auth.cookie).set('X-CSRF-Token', auth.token)
-      .send({ title: 'Must remain unchanged', version: active.__v });
-    expect(activeUpdate.status).toBe(409);
-    expect((await mongoose.model('Coupon').findById(active._id)).title).toBeUndefined();
+      .send({ title: 'Edited while active', version: active.__v });
+    expect(activeUpdate.status).toBe(200);
+    expect((await mongoose.model('Coupon').findById(active._id)).title).toBe('Edited while active');
+  });
+
+  it('activates, deactivates and deletes coupons, freeing the code for reuse', async () => {
+    const auth = await mutationCsrf();
+    const send = (method, url, body) => request(app)[method](url).set('Cookie', auth.cookie).set('X-CSRF-Token', auth.token).send(body);
+    const createdCoupon = await send('post', '/api/admin/coupons', { code: 'TOGGLE10', discountType: 'percentage', value: 10 });
+    expect(createdCoupon.body.data.status).toBe('inactive');
+    const on = await send('put', `/api/admin/coupons/${createdCoupon.body.data._id}/status`, { status: 'active', version: createdCoupon.body.data.__v });
+    expect(on.status).toBe(200);
+    expect(on.body.data.status).toBe('active');
+    const off = await send('put', `/api/admin/coupons/${createdCoupon.body.data._id}/status`, { status: 'inactive', version: on.body.data.__v });
+    expect(off.body.data.status).toBe('inactive');
+    expect((await send('delete', `/api/admin/coupons/${createdCoupon.body.data._id}`)).status).toBe(200);
+    const list = await request(app).get('/api/admin/coupons?q=TOGGLE10').set('Cookie', auth.cookie);
+    expect(list.body.data).toHaveLength(0);
+    expect((await send('post', '/api/admin/coupons', { code: 'TOGGLE10', discountType: 'flat', value: 50000 })).status).toBe(201);
+    expect((await send('post', '/api/admin/coupons', { code: 'TOOMUCH', discountType: 'percentage', value: 150 })).status).toBe(400);
   });
 });

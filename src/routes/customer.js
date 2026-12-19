@@ -14,6 +14,7 @@ const Order = require('../models/Order');
 const Product = require('../models/Product');
 const { success, created, fail, paginated } = require('../utils/response');
 const { buildPriceChartQuote } = require('../services/product-pricing.service');
+const { evaluateCoupon, redeemCoupon, releaseCoupon, listLiveCoupons, normalizeCode } = require('../services/coupon.service');
 
 const publicProduct = { status: 'published', isActive: true, archivedAt: null, verification: 'verified', priceVerification: 'verified', pricePaise: { $gt: 0 } };
 const addressSchema = z.object({ label: z.string().trim().max(40).optional(), name: z.string().trim().min(1).max(120), phone: z.string().trim().min(7).max(30), line1: z.string().trim().min(1).max(200), line2: z.string().trim().max(200).optional(), city: z.string().trim().min(1).max(100), state: z.string().trim().min(1).max(100), pincode: z.string().trim().min(3).max(20), country: z.string().trim().min(1).max(80).default('India'), isDefault: z.boolean().optional() }).strict();
@@ -283,14 +284,28 @@ function createRouter(env) {
     return { lines };
   }
 
+  // Offers customers can apply in the cart (active, in date, not used up).
+  router.get('/coupons', async (_req, res, next) => {
+    try { return success(res, await listLiveCoupons()); } catch (error) { next(error); }
+  });
+
   router.post('/cart/quote', async (req, res, next) => {
     try {
-      const items = z.array(cartItemSchema).min(1).max(50).parse(req.body?.items);
+      const { items, couponCode } = z.object({
+        items: z.array(cartItemSchema).min(1).max(50),
+        couponCode: z.string().trim().max(64).optional(),
+      }).strip().parse(req.body || {});
       const priced = await priceCartItems(items);
       if (priced.error) return fail(res, ...priced.error);
       const lines = priced.lines.map(({ item, unitPricePaise, lineTotalPaise }) => ({ product: item.product, purity: item.purity || null, qty: item.qty, unitPricePaise, lineTotalPaise }));
       const subtotalPaise = lines.reduce((sum, line) => sum + line.lineTotalPaise, 0);
-      return success(res, { currency: 'INR', items: lines, subtotalPaise, deliveryPaise: 0, taxIncluded: true, totalPaise: subtotalPaise });
+      let discountPaise = 0; let coupon = null; let couponError = null;
+      if (couponCode) {
+        const applied = await evaluateCoupon(couponCode, priced.lines);
+        if (applied.error) couponError = applied.error;
+        else { discountPaise = applied.discountPaise; coupon = { code: applied.coupon.code, title: applied.coupon.title || '' }; }
+      }
+      return success(res, { currency: 'INR', items: lines, subtotalPaise, discountPaise, coupon, couponError, deliveryPaise: 0, taxIncluded: true, totalPaise: subtotalPaise - discountPaise });
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid cart', 400, 'VALIDATION_ERROR'); next(error); }
   });
 
@@ -311,6 +326,7 @@ function createRouter(env) {
       pincode: z.string().trim().regex(/^\d{6}$/).optional(),
     }).strict().optional(),
     giftMessage: z.object({ to: z.string().trim().max(120).optional(), message: z.string().trim().max(500).optional(), from: z.string().trim().max(120).optional() }).strict().optional(),
+    couponCode: z.string().trim().max(64).optional(),
     idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,80}$/),
   }).strict().refine((input) => input.storePickup || (input.address?.line1 && input.address?.city && input.address?.pincode), { message: 'Delivery address is required' });
   const newOrderNo = () => {
@@ -333,6 +349,13 @@ function createRouter(env) {
       }));
       const subtotal = items.reduce((sum, line) => sum + line.lineTotalPaise, 0);
       const { contact } = input;
+      let applied = null;
+      if (input.couponCode && normalizeCode(input.couponCode)) {
+        applied = await evaluateCoupon(input.couponCode, priced.lines, { phone: contact.phone });
+        if (applied.error) return fail(res, applied.error, 400, 'COUPON_INVALID');
+        if (!(await redeemCoupon(applied.coupon))) return fail(res, 'This coupon has been fully redeemed', 409, 'COUPON_INVALID');
+      }
+      const discount = applied?.discountPaise || 0;
       const gift = input.giftMessage?.to || input.giftMessage?.message ? input.giftMessage : undefined;
       let order;
       for (let attempt = 0; attempt < 3 && !order; attempt += 1) {
@@ -347,24 +370,26 @@ function createRouter(env) {
               : { name: contact.name, phone: contact.phone, line1: input.address.line1, city: input.address.city, pincode: input.address.pincode, country: 'India' },
             items,
             giftMessage: gift,
-            totals: { subtotal, discount: 0, tax: 0, shipping: 0, grandTotal: subtotal },
+            ...(applied ? { coupon: { code: applied.coupon.code, discountPaise: discount } } : {}),
+            totals: { subtotal, discount, tax: 0, shipping: 0, grandTotal: subtotal - discount },
             paymentMethod: 'enquiry',
             status: 'pending',
             statusHistory: [{ status: 'pending', note: 'Order enquiry placed on the website; payment not collected.' }],
             idempotencyKey: input.idempotencyKey,
           });
         } catch (error) {
-          if (error.code !== 11000) throw error;
+          if (error.code !== 11000) { if (applied) await releaseCoupon(applied.coupon); throw error; }
           if (error.keyPattern?.idempotencyKey) {
+            if (applied) await releaseCoupon(applied.coupon);
             const placed = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('orderNo').lean();
             return success(res, { orderNo: placed.orderNo });
           }
         }
       }
-      if (!order) throw new Error('Could not allocate an order number');
+      if (!order) { if (applied) await releaseCoupon(applied.coupon); throw new Error('Could not allocate an order number'); }
       if (owner) await Cart.updateOne({ user: owner.user }, { $set: { items: [] } });
       else if (/^[a-f\d]{64}$/i.test(req.cookies?.cart_guest || '')) await Cart.updateOne({ guestId: req.cookies.cart_guest }, { $set: { items: [] } });
-      return created(res, { orderNo: order.orderNo });
+      return created(res, { orderNo: order.orderNo, discountPaise: discount, totalPaise: subtotal - discount });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Please check your contact and delivery details', 400, 'VALIDATION_ERROR');
       next(error);
