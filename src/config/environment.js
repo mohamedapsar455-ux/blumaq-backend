@@ -15,6 +15,8 @@ const envSchema = z.object({
   ADMIN_PANEL_URL: z.string().url().default('http://localhost:5174'),
   GOOGLE_PLACES_API_KEY: z.string().trim().optional(),
   GOOGLE_PLACE_ID: z.string().trim().optional(),
+  RAZORPAY_KEY: z.string().trim().optional(),
+  RAZORPAY_SECRET: z.string().trim().optional(),
   CORS_ORIGINS: z.string().default(''),
   // Express "trust proxy" value: 'true', 'false', a hop count, or a comma-separated subnet list.
   TRUST_PROXY: z.string().trim().default('true'),

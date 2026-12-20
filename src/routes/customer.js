@@ -11,6 +11,8 @@ const Cart = require('../models/Cart');
 const Wishlist = require('../models/Wishlist');
 const GuestWishlist = require('../models/GuestWishlist');
 const Order = require('../models/Order');
+const Payment = require('../models/Payment');
+const { AppError } = require('../utils/AppError');
 const Product = require('../models/Product');
 const { success, created, fail, paginated } = require('../utils/response');
 const { buildPriceChartQuote } = require('../services/product-pricing.service');
@@ -394,6 +396,55 @@ function createRouter(env) {
       if (error instanceof z.ZodError) return fail(res, 'Please check your contact and delivery details', 400, 'VALIDATION_ERROR');
       next(error);
     }
+  });
+
+  const razorpayConfigured = Boolean(env.RAZORPAY_KEY && env.RAZORPAY_SECRET);
+  router.post('/payment/razorpay/order', async (req, res, next) => {
+    try {
+      if (!razorpayConfigured) return fail(res, 'Online payment is not configured. Please contact the store.', 503, 'PAYMENT_UNAVAILABLE');
+      const { idempotencyKey } = z.object({ idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,80}$/) }).strict().parse(req.body);
+      const order = await Order.findOne({ idempotencyKey }).select('_id orderNo totals.grandTotal paymentStatus paymentMethod').lean();
+      if (!order) return fail(res, 'Order not found. Please place the order again.', 404, 'ORDER_NOT_FOUND');
+      if (order.paymentStatus === 'paid') return fail(res, 'This order has already been paid.', 409, 'ALREADY_PAID');
+      const existingPayment = await Payment.findOne({ order: order._id, status: 'pending' }).sort({ createdAt: -1 }).lean();
+      if (existingPayment?.providerOrderId) return success(res, { key: env.RAZORPAY_KEY, razorpayOrderId: existingPayment.providerOrderId, amountPaise: existingPayment.amountPaise, orderNo: order.orderNo });
+      const amountPaise = Number(order.totals?.grandTotal);
+      if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) return fail(res, 'Order total is invalid.', 400, 'INVALID_ORDER_TOTAL');
+      const response = await fetch('https://api.razorpay.com/v1/orders', {
+        method: 'POST', headers: { Authorization: `Basic ${Buffer.from(`${env.RAZORPAY_KEY}:${env.RAZORPAY_SECRET}`).toString('base64')}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ amount: amountPaise, currency: 'INR', receipt: order.orderNo, notes: { orderId: String(order._id) } }),
+      });
+      if (!response.ok) throw new AppError('Payment provider could not create an order. Please retry.', 502, 'PAYMENT_PROVIDER_ERROR');
+      const providerOrder = await response.json();
+      await Payment.create({ order: order._id, provider: 'razorpay', providerOrderId: providerOrder.id, amountPaise, status: 'pending' });
+      await Order.updateOne({ _id: order._id }, { $set: { paymentMethod: 'razorpay' } });
+      return success(res, { key: env.RAZORPAY_KEY, razorpayOrderId: providerOrder.id, amountPaise, orderNo: order.orderNo });
+    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment request.', 400, 'VALIDATION_ERROR'); next(error); }
+  });
+
+  router.post('/payment/razorpay/verify', async (req, res, next) => {
+    try {
+      if (!razorpayConfigured) return fail(res, 'Online payment is not configured.', 503, 'PAYMENT_UNAVAILABLE');
+      const input = z.object({ idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,80}$/), razorpay_order_id: z.string().min(1).max(100), razorpay_payment_id: z.string().min(1).max(100), razorpay_signature: z.string().regex(/^[a-f\d]{64}$/i) }).strict().parse(req.body);
+      const order = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('_id orderNo paymentStatus').lean();
+      if (!order) return fail(res, 'Order not found.', 404, 'ORDER_NOT_FOUND');
+      const payment = await Payment.findOne({ order: order._id, provider: 'razorpay', providerOrderId: input.razorpay_order_id });
+      if (!payment) return fail(res, 'Payment does not match this order.', 400, 'PAYMENT_MISMATCH');
+      const expected = crypto.createHmac('sha256', env.RAZORPAY_SECRET).update(`${input.razorpay_order_id}|${input.razorpay_payment_id}`).digest();
+      const provided = Buffer.from(input.razorpay_signature, 'hex');
+      if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) return fail(res, 'Payment verification failed.', 400, 'PAYMENT_SIGNATURE_INVALID');
+      const providerResponse = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(input.razorpay_payment_id)}`, {
+        headers: { Authorization: `Basic ${Buffer.from(`${env.RAZORPAY_KEY}:${env.RAZORPAY_SECRET}`).toString('base64')}` },
+      });
+      if (!providerResponse.ok) throw new AppError('Payment status could not be confirmed. Please contact the store before retrying.', 502, 'PAYMENT_STATUS_UNAVAILABLE');
+      const providerPayment = await providerResponse.json();
+      if (providerPayment.order_id !== input.razorpay_order_id || providerPayment.amount !== payment.amountPaise || providerPayment.status !== 'captured') {
+        return fail(res, 'Razorpay has not confirmed a captured payment for this order.', 409, 'PAYMENT_NOT_CAPTURED');
+      }
+      payment.providerPaymentId = input.razorpay_payment_id; payment.signatureVerified = true; payment.status = 'paid'; await payment.save();
+      await Order.updateOne({ _id: order._id }, { $set: { paymentStatus: 'paid', paymentMethod: 'razorpay' } });
+      return success(res, { orderNo: order.orderNo, paymentStatus: 'paid' });
+    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment verification details.', 400, 'VALIDATION_ERROR'); next(error); }
   });
   router.post('/cart/merge', customerAuth, async (req, res, next) => {
     try {
