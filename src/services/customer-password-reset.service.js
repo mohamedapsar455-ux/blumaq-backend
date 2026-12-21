@@ -1,3 +1,4 @@
+const net = require('node:net');
 const tls = require('node:tls');
 
 function configured(env) {
@@ -40,15 +41,38 @@ function smtpSession(socket) {
 async function sendCustomerPasswordReset(env, { email, name, token }) {
   if (!configured(env)) throw new Error('SMTP email settings are missing');
   const port = Number(env.SMTP_PORT) || 465;
-  const socket = tls.connect({ host: env.SMTP_HOST, port, servername: env.SMTP_HOST });
+  const implicitTls = port === 465;
+  let socket = implicitTls
+    ? tls.connect({ host: env.SMTP_HOST, port, servername: env.SMTP_HOST })
+    : net.connect({ host: env.SMTP_HOST, port });
   const smtp = smtpSession(socket);
   try {
     await new Promise((resolve, reject) => {
-      socket.once('secureConnect', resolve);
+      socket.once(implicitTls ? 'secureConnect' : 'connect', resolve);
       socket.once('error', reject);
     });
     await smtp.command(null, 220);
     await smtp.command(`EHLO ${String(env.SMTP_HOST).replace(/[^a-zA-Z0-9.-]/g, '')}`, 250);
+    if (!implicitTls) {
+      await smtp.command('STARTTLS', 220);
+      const plainSocket = socket;
+      socket = tls.connect({ socket: plainSocket, servername: env.SMTP_HOST });
+      const secureSmtp = smtpSession(socket);
+      await new Promise((resolve, reject) => {
+        socket.once('secureConnect', resolve);
+        socket.once('error', reject);
+      });
+      await secureSmtp.command(`EHLO ${String(env.SMTP_HOST).replace(/[^a-zA-Z0-9.-]/g, '')}`, 250);
+      await authenticateAndSend(secureSmtp, socket, env, { email, name, token });
+      return;
+    }
+    await authenticateAndSend(smtp, socket, env, { email, name, token });
+  } finally {
+    socket.end();
+  }
+}
+
+async function authenticateAndSend(smtp, socket, env, { email, name, token }) {
     await smtp.command('AUTH LOGIN', 334);
     await smtp.command(Buffer.from(env.SMTP_USER).toString('base64'), 334);
     await smtp.command(Buffer.from(env.SMTP_PASS).toString('base64'), 235);
@@ -70,9 +94,6 @@ async function sendCustomerPasswordReset(env, { email, name, token }) {
     socket.write(`${message}\r\n.\r\n`);
     await smtp.read().then((reply) => { if (!reply.startsWith('250')) throw new Error('SMTP message was not accepted'); });
     await smtp.command('QUIT', 221);
-  } finally {
-    socket.end();
-  }
 }
 
 module.exports = { configured, sendCustomerPasswordReset };
