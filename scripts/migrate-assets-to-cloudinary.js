@@ -46,7 +46,8 @@ async function run() {
 }
 
 run().catch(async (error) => {
-  process.stderr.write(`Migration stopped: ${error.code || error.name || 'ERROR'}\n`);
+  const safeMessage = String(error.message || '').replace(/mongodb(?:\+srv)?:\/\/[^@\s]+@/gi, 'mongodb://[redacted]@').slice(0, 500);
+  process.stderr.write(`Migration stopped: ${error.code || error.name || 'ERROR'}${safeMessage ? ` — ${safeMessage}` : ''}\n`);
   await disconnectDB().catch(() => {});
   process.exitCode = 1;
 });
