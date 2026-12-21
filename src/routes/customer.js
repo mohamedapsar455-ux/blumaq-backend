@@ -124,7 +124,7 @@ function createRouter(env) {
 
   router.post('/register', registerLimit, async (req, res, next) => {
     try {
-      const input = z.object({ name: z.string().trim().min(1).max(120), email: z.string().email().max(200).transform((v) => v.toLowerCase()), phone: customerPhone, pan: customerPan, password: z.string().min(10).max(200) }).strict().parse(req.body);
+      const input = z.object({ name: z.string().trim().min(1).max(120), email: z.string().email().max(200).transform((v) => v.toLowerCase()), phone: customerPhone, pan: customerPan, password: z.string().min(8).max(200) }).strict().parse(req.body);
       const user = await User.create({ name: input.name, email: input.email, phone: input.phone, panHash: panHash(input.pan), passwordHash: await bcrypt.hash(input.password, 12), status: 'active' });
       return created(res, { id: user._id, name: user.name, email: user.email });
     } catch (error) {
@@ -169,7 +169,7 @@ function createRouter(env) {
 
   router.post('/change-password', customerAuth, async (req, res, next) => {
     try {
-      const input = z.object({ currentPassword: z.string().min(1).max(200), newPassword: z.string().min(10).max(200) }).strict().parse(req.body);
+      const input = z.object({ currentPassword: z.string().min(1).max(200), newPassword: z.string().min(8).max(200) }).strict().parse(req.body);
       if (input.currentPassword === input.newPassword) return fail(res, 'New password must differ from the current password', 400, 'SAME_PASSWORD');
       const user = await User.findById(req.customer._id).select('+passwordHash tokenVersion');
       if (!user || !user.passwordHash) return fail(res, 'Account not found', 404, 'NOT_FOUND');
