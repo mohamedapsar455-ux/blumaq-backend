@@ -24,7 +24,7 @@ const addressSchema = z.object({ label: z.string().trim().max(40).optional(), na
 const cartItemSchema = z.object({ product: z.string().regex(/^[a-f\d]{24}$/i), purity: z.string().max(30).optional(), colour: z.string().max(30).optional(), diamondQuality: z.string().max(30).optional(), size: z.string().max(30).optional(), qty: z.number().int().min(1).max(5) }).strict();
 const orderListQuery = z.object({ page: z.coerce.number().int().min(1).max(100_000).default(1), limit: z.coerce.number().int().min(1).max(50).default(10) }).strict();
 const keyOf = (item) => [item.product, item.purity || '', item.colour || '', item.diamondQuality || '', item.size || ''].join('|');
-const customerPhone = z.string().trim().regex(/^\d{10}$/);
+const customerPhone = z.string().trim().regex(/^[6-9]\d{9}$/);
 const customerPan = z.string().trim().toUpperCase().regex(/^[A-Z]{5}\d{4}[A-Z]$/);
 
 const karatOf = (value) => {
