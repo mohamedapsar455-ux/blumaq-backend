@@ -23,6 +23,8 @@ const userSchema = new mongoose.Schema(
     phone: { type: String, trim: true },
     panHash: { type: String, select: false },
     passwordHash: { type: String, select: false },
+    passwordResetTokenHash: { type: String, select: false },
+    passwordResetExpiresAt: { type: Date, select: false },
     emailVerifiedAt: Date,
     phoneVerifiedAt: Date,
     avatar: { type: mongoose.Schema.Types.ObjectId, ref: 'Asset' },

@@ -18,6 +18,7 @@ const Product = require('../models/Product');
 const { success, created, fail, paginated } = require('../utils/response');
 const { buildPriceChartQuote } = require('../services/product-pricing.service');
 const { evaluateCoupon, redeemCoupon, releaseCoupon, listLiveCoupons, normalizeCode } = require('../services/coupon.service');
+const { configured: passwordResetEmailConfigured, sendCustomerPasswordReset } = require('../services/customer-password-reset.service');
 
 const publicProduct = { status: 'published', isActive: true, archivedAt: null, verification: 'verified', priceVerification: 'verified', pricePaise: { $gt: 0 } };
 const addressSchema = z.object({ label: z.string().trim().max(40).optional(), name: z.string().trim().min(1).max(120), phone: z.string().trim().min(7).max(30), line1: z.string().trim().min(1).max(200), line2: z.string().trim().max(200).optional(), city: z.string().trim().min(1).max(100), state: z.string().trim().min(1).max(100), pincode: z.string().trim().min(3).max(20), country: z.string().trim().min(1).max(80).default('India'), isDefault: z.boolean().optional() }).strict();
@@ -77,6 +78,13 @@ function createRouter(env) {
     legacyHeaders: false,
     message: { success: false, error: { code: 'REGISTRATION_RATE_LIMIT', message: 'Too many account creation attempts from this network. Please wait a few minutes and try again.' } },
   });
+  const passwordResetLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: { code: 'RESET_RATE_LIMIT', message: 'Too many reset requests. Please wait a few minutes and try again.' } },
+  });
   // The customer site is served on both the bare domain and www, so accept either form of USER_SITE_URL.
   const siteOrigins = new Set([env.USER_SITE_URL]);
   try {
@@ -130,6 +138,51 @@ function createRouter(env) {
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid registration details', 400, 'VALIDATION_ERROR');
       if (error.code === 11000) return fail(res, 'An account already exists with this email, mobile or PAN. Please sign in.', 409, 'ACCOUNT_EXISTS');
+      next(error);
+    }
+  });
+
+  router.post('/forgot-password', passwordResetLimit, async (req, res, next) => {
+    try {
+      const input = z.object({ email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()) }).strict().parse(req.body);
+      if (!passwordResetEmailConfigured(env)) return fail(res, 'Password reset email is not configured. Please contact the store.', 503, 'RESET_EMAIL_UNAVAILABLE');
+      const user = await User.findOne({ email: input.email, status: 'active' }).select('_id name email');
+      if (user) {
+        const token = crypto.randomBytes(32).toString('base64url');
+        const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+        user.passwordResetTokenHash = tokenHash;
+        user.passwordResetExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
+        await user.save({ validateModifiedOnly: true });
+        try { await sendCustomerPasswordReset(env, { email: user.email, name: user.name, token }); }
+        catch (error) {
+          await User.updateOne({ _id: user._id, passwordResetTokenHash: tokenHash }, { $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 } });
+          console.error('Customer password reset email failed:', error.message);
+          return fail(res, 'We could not send the reset email. Please try again later or contact the store.', 503, 'RESET_EMAIL_FAILED');
+        }
+      }
+      return success(res, { message: 'If an account exists for this email, a password reset link has been sent.' });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Enter a valid email address', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  router.post('/reset-password', passwordResetLimit, async (req, res, next) => {
+    try {
+      const input = z.object({ token: z.string().min(30).max(200), newPassword: z.string().min(8).max(200) }).strict().parse(req.body);
+      const tokenHash = crypto.createHash('sha256').update(input.token).digest('hex');
+      const passwordHash = await bcrypt.hash(input.newPassword, 12);
+      const user = await User.findOneAndUpdate(
+        { passwordResetTokenHash: tokenHash, passwordResetExpiresAt: { $gt: new Date() }, status: 'active' },
+        { $set: { passwordHash }, $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 }, $inc: { tokenVersion: 1 } },
+        { returnDocument: 'after', projection: { _id: 1 } },
+      );
+      if (!user) return fail(res, 'This reset link is invalid or has expired. Request a new one.', 400, 'RESET_TOKEN_INVALID');
+      await Session.updateMany({ subjectType: 'user', subject: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+      clearCookie(res);
+      return success(res, { message: 'Password updated. Please sign in with your new password.' });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Choose a password with at least 8 characters and use a valid reset link.', 400, 'VALIDATION_ERROR');
       next(error);
     }
   });
