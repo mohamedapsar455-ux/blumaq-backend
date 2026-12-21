@@ -18,15 +18,38 @@ const Product = require('../models/Product');
 const { success, created, fail, paginated } = require('../utils/response');
 const { buildPriceChartQuote } = require('../services/product-pricing.service');
 const { evaluateCoupon, redeemCoupon, releaseCoupon, listLiveCoupons, normalizeCode } = require('../services/coupon.service');
-const { configured: passwordResetEmailConfigured, sendCustomerPasswordReset } = require('../services/customer-password-reset.service');
+const Enquiry = require('../models/Enquiry');
+const ProductEnquiry = require('../models/ProductEnquiry');
+const { mailAvailable, sendMail } = require('../services/mailer.service');
+const emailTemplates = require('../services/email-templates');
+const { notifyPasswordChanged } = require('../services/customer-notifications.service');
+const { markOrderPaid, markOrderPaymentUnsuccessful, FINAL_PAYMENT } = require('../services/order-payment.service');
+const { createPublicRouter: createEnquirySubmitRouter } = require('./phase5-enquiries');
+const { logger } = require('../utils/logger');
 
 const publicProduct = { status: 'published', isActive: true, archivedAt: null, verification: 'verified', priceVerification: 'verified', pricePaise: { $gt: 0 } };
-const addressSchema = z.object({ label: z.string().trim().max(40).optional(), name: z.string().trim().min(1).max(120), phone: z.string().trim().min(7).max(30), line1: z.string().trim().min(1).max(200), line2: z.string().trim().max(200).optional(), city: z.string().trim().min(1).max(100), state: z.string().trim().min(1).max(100), pincode: z.string().trim().min(3).max(20), country: z.string().trim().min(1).max(80).default('India'), isDefault: z.boolean().optional() }).strict();
+const addressSchema = z.object({
+  label: z.string().trim().max(40).optional(),
+  name: z.string().trim().min(1, 'Enter the recipient name').max(120),
+  // Digits, spaces, + and - only; 10 to 15 digits (an Indian mobile, optionally with +91).
+  phone: z.string().trim().max(30).regex(/^\+?[\d\s-]+$/, 'Enter a valid phone number').refine((value) => { const digits = value.replace(/\D/g, '').length; return digits >= 10 && digits <= 15; }, 'Enter a valid phone number'),
+  line1: z.string().trim().min(1, 'Enter the address').max(200),
+  line2: z.string().trim().max(200).optional(),
+  city: z.string().trim().min(1, 'Enter the city').max(100),
+  state: z.string().trim().min(1, 'Enter the state').max(100),
+  pincode: z.string().trim().min(3).max(20),
+  country: z.string().trim().min(1).max(80).default('India'),
+  isDefault: z.boolean().optional(),
+}).strict().refine((address) => !/^india$/i.test(address.country) || /^\d{6}$/.test(address.pincode), { message: 'Enter a 6-digit PIN code', path: ['pincode'] });
 const cartItemSchema = z.object({ product: z.string().regex(/^[a-f\d]{24}$/i), purity: z.string().max(30).optional(), colour: z.string().max(30).optional(), diamondQuality: z.string().max(30).optional(), size: z.string().max(30).optional(), qty: z.number().int().min(1).max(5) }).strict();
 const orderListQuery = z.object({ page: z.coerce.number().int().min(1).max(100_000).default(1), limit: z.coerce.number().int().min(1).max(50).default(10) }).strict();
 const keyOf = (item) => [item.product, item.purity || '', item.colour || '', item.diamondQuality || '', item.size || ''].join('|');
 const customerPhone = z.string().trim().regex(/^[6-9]\d{9}$/);
-const customerPan = z.string().trim().toUpperCase().regex(/^[A-Z]{5}\d{4}[A-Z]$/);
+// PAN: 5 letters, 4 digits, 1 letter. Spaces are removed and letters upper-cased before checking (same rule as the sign-up form).
+const normalizePan = (value) => String(value ?? '').replace(/\s+/g, '').toUpperCase();
+const customerPan = z.string({ error: 'PAN is required' }).transform(normalizePan).pipe(z.string().min(1, 'PAN is required').regex(/^[A-Z]{5}\d{4}[A-Z]$/, 'Enter a valid 10-character PAN, for example ABCDE1234F'));
+const firstIssue = (error, fallback) => error.issues?.find((issue) => issue.message && !/^Invalid input/.test(issue.message))?.message || fallback;
+const objectIdPattern = /^[a-f\d]{24}$/i;
 
 const karatOf = (value) => {
   const match = String(value || '').match(/(?:^|\D)(14|18|22|24)\s*(?:k|kt)?(?:\D|$)/i);
@@ -80,7 +103,7 @@ function createRouter(env) {
   });
   const passwordResetLimit = rateLimit({
     windowMs: 15 * 60 * 1000,
-    limit: 5,
+    limit: Number(env.PASSWORD_RESET_LIMIT) || 5,
     standardHeaders: true,
     legacyHeaders: false,
     message: { success: false, error: { code: 'RESET_RATE_LIMIT', message: 'Too many reset requests. Please wait a few minutes and try again.' } },
@@ -130,37 +153,69 @@ function createRouter(env) {
     } catch (_error) { return fail(res, 'Invalid or expired session', 401, 'UNAUTHORIZED'); }
   }
 
+  // Forgot-password requests send email, so they are limited separately from code checks.
+  const forgotPasswordLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: Number(env.FORGOT_PASSWORD_LIMIT) || 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: { code: 'RESET_RATE_LIMIT', message: 'Too many reset requests. Please wait a few minutes and try again.' } },
+  });
+  const RESET_MINUTES = 10;
+  const MAX_RESET_ATTEMPTS = 5;
+  const resetCodeHash = (email, code) => crypto.createHash('sha256').update(`${email}:${code}`).digest('hex');
+  const resetTokenHash = (token) => crypto.createHash('sha256').update(token).digest('hex');
+  const clearReset = { passwordResetCodeHash: 1, passwordResetTokenHash: 1, passwordResetExpiresAt: 1, passwordResetAttempts: 1 };
+  const resetEmail = z.string().trim().email().max(200).transform((value) => value.toLowerCase());
+  const liveCode = (email, code) => ({ email, passwordResetCodeHash: resetCodeHash(email, code), passwordResetExpiresAt: { $gt: new Date() }, passwordResetAttempts: { $not: { $gte: MAX_RESET_ATTEMPTS } }, status: 'active' });
+  // A wrong code counts against the account's active reset; after MAX_RESET_ATTEMPTS the code and link stop working.
+  async function recordWrongCode(email) {
+    await User.updateOne({ email, passwordResetExpiresAt: { $gt: new Date() } }, { $inc: { passwordResetAttempts: 1 } });
+    await User.updateOne({ email, passwordResetAttempts: { $gte: MAX_RESET_ATTEMPTS } }, { $unset: clearReset });
+  }
+
   router.post('/register', registerLimit, async (req, res, next) => {
     try {
-      const input = z.object({ name: z.string().trim().min(1).max(120), email: z.string().email().max(200).transform((v) => v.toLowerCase()), phone: customerPhone, pan: customerPan, password: z.string().min(8).max(200) }).strict().parse(req.body);
+      const input = z.object({
+        name: z.string({ error: 'Enter your name' }).trim().min(1, 'Enter your name').max(120),
+        email: z.string({ error: 'Enter a valid email address' }).trim().email('Enter a valid email address').max(200).transform((v) => v.toLowerCase()),
+        phone: z.string({ error: 'Enter a valid 10-digit Indian mobile number' }).trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
+        pan: customerPan,
+        password: z.string({ error: 'Password must be at least 8 characters' }).min(8, 'Password must be at least 8 characters').max(200),
+      }).strict().parse(req.body);
       const user = await User.create({ name: input.name, email: input.email, phone: input.phone, panHash: panHash(input.pan), passwordHash: await bcrypt.hash(input.password, 12), status: 'active' });
       return created(res, { id: user._id, name: user.name, email: user.email });
     } catch (error) {
-      if (error instanceof z.ZodError) return fail(res, 'Invalid registration details', 400, 'VALIDATION_ERROR');
+      if (error instanceof z.ZodError) return fail(res, firstIssue(error, 'Invalid registration details'), 400, 'VALIDATION_ERROR');
       if (error.code === 11000) return fail(res, 'An account already exists with this email, mobile or PAN. Please sign in.', 409, 'ACCOUNT_EXISTS');
       next(error);
     }
   });
 
-  router.post('/forgot-password', async (req, res, next) => {
+  // Always answers the same way whether or not the email has an account (no account enumeration).
+  // The email holds a one-time code and a single-use link; both expire together and are stored only as hashes.
+  router.post('/forgot-password', forgotPasswordLimit, async (req, res, next) => {
     try {
-      const input = z.object({ email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()) }).strict().parse(req.body);
-      if (!passwordResetEmailConfigured(env)) return fail(res, 'Password reset email is not configured. Please contact the store.', 503, 'RESET_EMAIL_UNAVAILABLE');
+      const input = z.object({ email: resetEmail }).strict().parse(req.body);
+      if (!mailAvailable(env)) return fail(res, 'Password reset email is not configured. Please contact the store.', 503, 'RESET_EMAIL_UNAVAILABLE');
+      const generic = { message: 'If an account exists for this email, we have sent a password reset code and link.' };
       const user = await User.findOne({ email: input.email, status: 'active' }).select('_id name email');
-      if (user) {
-        const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-        const codeHash = crypto.createHash('sha256').update(`${input.email}:${code}`).digest('hex');
-        user.passwordResetCodeHash = codeHash;
-        user.passwordResetExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
-        await user.save({ validateModifiedOnly: true });
-        try { await sendCustomerPasswordReset(env, { email: user.email, name: user.name, code }); }
-        catch (error) {
-          await User.updateOne({ _id: user._id, passwordResetCodeHash: codeHash }, { $unset: { passwordResetCodeHash: 1, passwordResetExpiresAt: 1 } });
-          console.error('Customer password reset email failed:', error.message);
-          return fail(res, 'We could not send the reset email. Please try again later or contact the store.', 503, 'RESET_EMAIL_FAILED');
-        }
-      }
-      return success(res, { message: 'If an account exists for this email, a password reset code has been sent.' });
+      if (!user) return success(res, generic);
+      const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+      const token = crypto.randomBytes(32).toString('base64url');
+      const codeHash = resetCodeHash(input.email, code);
+      await User.updateOne({ _id: user._id }, {
+        $set: { passwordResetCodeHash: codeHash, passwordResetTokenHash: resetTokenHash(token), passwordResetExpiresAt: new Date(Date.now() + RESET_MINUTES * 60 * 1000), passwordResetAttempts: 0 },
+      });
+      const resetUrl = `${env.USER_SITE_URL}/account?resetToken=${encodeURIComponent(token)}`;
+      // Send in the background so known and unknown emails take the same time to answer. On failure the unusable
+      // reset is withdrawn and only the SMTP reason is logged; the customer can request again.
+      sendMail(env, { to: user.email, ...emailTemplates.passwordReset({ name: user.name, code, resetUrl, minutes: RESET_MINUTES }) })
+        .catch(async (error) => {
+          logger.error({ event: 'account.password_reset', user: String(user._id), reason: error.smtpCode ? `SMTP ${error.smtpCode}` : error.message }, 'customer email failed');
+          await User.updateOne({ _id: user._id, passwordResetCodeHash: codeHash }, { $unset: clearReset }).catch(() => {});
+        });
+      return success(res, generic);
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Enter a valid email address', 400, 'VALIDATION_ERROR');
       next(error);
@@ -169,10 +224,9 @@ function createRouter(env) {
 
   router.post('/verify-reset-code', passwordResetLimit, async (req, res, next) => {
     try {
-      const input = z.object({ email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()), code: z.string().regex(/^\d{6}$/) }).strict().parse(req.body);
-      const codeHash = crypto.createHash('sha256').update(`${input.email}:${input.code}`).digest('hex');
-      const user = await User.findOne({ email: input.email, passwordResetCodeHash: codeHash, passwordResetExpiresAt: { $gt: new Date() }, status: 'active' }).select('_id');
-      if (!user) return fail(res, 'This code is incorrect or has expired. Request a new code and try again.', 400, 'RESET_CODE_INVALID');
+      const input = z.object({ email: resetEmail, code: z.string().regex(/^\d{6}$/) }).strict().parse(req.body);
+      const user = await User.findOne(liveCode(input.email, input.code)).select('_id');
+      if (!user) { await recordWrongCode(input.email); return fail(res, 'This code is incorrect or has expired. Request a new code and try again.', 400, 'RESET_CODE_INVALID'); }
       return success(res, { verified: true });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Enter the six-digit code sent to your email.', 400, 'VALIDATION_ERROR');
@@ -180,19 +234,31 @@ function createRouter(env) {
     }
   });
 
+  // Accepts either { email, code, newPassword } (code typed from the email) or { token, newPassword } (emailed link).
   router.post('/reset-password', passwordResetLimit, async (req, res, next) => {
     try {
-      const input = z.object({ email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()), code: z.string().regex(/^\d{6}$/), newPassword: z.string().min(8).max(200) }).strict().parse(req.body);
-      const codeHash = crypto.createHash('sha256').update(`${input.email}:${input.code}`).digest('hex');
+      const newPassword = z.string().min(8).max(200);
+      const input = z.union([
+        z.object({ email: resetEmail, code: z.string().regex(/^\d{6}$/), newPassword }).strict(),
+        z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{40,60}$/), newPassword }).strict(),
+      ]).parse(req.body);
+      const filter = input.token
+        ? { passwordResetTokenHash: resetTokenHash(input.token), passwordResetExpiresAt: { $gt: new Date() }, status: 'active' }
+        : liveCode(input.email, input.code);
       const passwordHash = await bcrypt.hash(input.newPassword, 12);
+      // One atomic update consumes the code and link together, so neither can be reused.
       const user = await User.findOneAndUpdate(
-        { email: input.email, passwordResetCodeHash: codeHash, passwordResetExpiresAt: { $gt: new Date() }, status: 'active' },
-        { $set: { passwordHash }, $unset: { passwordResetCodeHash: 1, passwordResetExpiresAt: 1 }, $inc: { tokenVersion: 1 } },
-        { returnDocument: 'after', projection: { _id: 1 } },
+        filter,
+        { $set: { passwordHash }, $unset: clearReset, $inc: { tokenVersion: 1 } },
+        { returnDocument: 'after', projection: { _id: 1, name: 1, email: 1 } },
       );
-      if (!user) return fail(res, 'This code is invalid or has expired. Request a new code.', 400, 'RESET_CODE_INVALID');
+      if (!user) {
+        if (input.email) await recordWrongCode(input.email);
+        return fail(res, input.token ? 'This reset link is invalid or has expired. Request a new one.' : 'This code is invalid or has expired. Request a new code.', 400, 'RESET_CODE_INVALID');
+      }
       await Session.updateMany({ subjectType: 'user', subject: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
       clearCookie(res);
+      notifyPasswordChanged(env, user).catch(() => {});
       return success(res, { message: 'Password updated. Please sign in with your new password.' });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Enter the six-digit code and a password with at least 8 characters.', 400, 'VALIDATION_ERROR');
@@ -224,7 +290,14 @@ function createRouter(env) {
     try { await Session.updateOne({ _id: req.customerSession._id }, { $set: { revokedAt: new Date() } }); clearCookie(res); return success(res, { loggedOut: true }); }
     catch (error) { next(error); }
   });
-  router.get('/me', customerAuth, (req, res) => success(res, req.customer));
+  // panOnFile tells the profile whether a PAN was captured; the PAN itself is only ever stored as a hash.
+  router.get('/me', customerAuth, async (req, res, next) => {
+    try {
+      const panOnFile = Boolean(await User.exists({ _id: req.customer._id, panHash: { $exists: true, $ne: null } }));
+      const { tokenVersion: _version, status: _status, ...profile } = req.customer;
+      return success(res, { ...profile, panOnFile });
+    } catch (error) { next(error); }
+  });
   router.put('/profile', customerAuth, async (req, res, next) => {
     try {
       const input = z.object({ name: z.string().trim().min(1).max(120), phone: customerPhone }).strict().parse(req.body);
@@ -245,10 +318,20 @@ function createRouter(env) {
       user.tokenVersion = (user.tokenVersion || 0) + 1;
       await user.save({ validateModifiedOnly: true });
       await Session.updateMany({ subjectType: 'user', subject: user._id, revokedAt: null, _id: { $ne: req.customerSession._id } }, { $set: { revokedAt: new Date() } });
+      // Keep this browser signed in: re-issue its session for the new token version.
+      await Session.updateOne({ _id: req.customerSession._id }, { $set: { tokenVersion: user.tokenVersion } });
+      res.cookie('customer_token', jwt.sign({ sub: String(user._id), sid: String(req.customerSession._id), ver: user.tokenVersion, type: 'user' }, env.JWT_CUSTOMER_SECRET, { algorithm: 'HS256', expiresIn: '24h', issuer: 'blumaq-store', audience: 'blumaq-customer' }), customerCookie);
+      notifyPasswordChanged(env, req.customer).catch(() => {});
       return success(res, { changed: true });
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid password change input', 400, 'VALIDATION_ERROR'); next(error); }
   });
 
+  // Saved addresses live inside the signed-in user's own document, so every read and write is scoped to req.customer.
+  // Exactly one address is the default whenever any exist.
+  const ensureOneDefault = (user) => {
+    if (user.addresses.length && !user.addresses.some((item) => item.isDefault)) user.addresses[0].isDefault = true;
+  };
+  router.get('/addresses', customerAuth, (req, res) => success(res, req.customer.addresses || []));
   router.post('/addresses', customerAuth, async (req, res, next) => {
     try {
       const address = addressSchema.parse(req.body);
@@ -257,21 +340,54 @@ function createRouter(env) {
       if (address.isDefault || !user.addresses.length) user.addresses.forEach((item) => { item.isDefault = false; });
       user.addresses.push({ ...address, isDefault: address.isDefault ?? !user.addresses.length });
       await user.save(); return created(res, user.addresses.at(-1));
-    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid address', 400, 'VALIDATION_ERROR'); next(error); }
+    } catch (error) { if (error instanceof z.ZodError) return fail(res, firstIssue(error, 'Invalid address'), 400, 'VALIDATION_ERROR'); next(error); }
   });
   router.put('/addresses/:id', customerAuth, async (req, res, next) => {
     try {
+      if (!objectIdPattern.test(req.params.id)) return fail(res, 'Address not found', 404, 'NOT_FOUND');
       const address = addressSchema.parse(req.body); const user = await User.findById(req.customer._id);
       const target = user.addresses.id(req.params.id); if (!target) return fail(res, 'Address not found', 404, 'NOT_FOUND');
       if (address.isDefault) user.addresses.forEach((item) => { item.isDefault = false; });
-      target.set({ ...address, isDefault: address.isDefault ?? target.isDefault }); await user.save(); return success(res, target);
-    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid address', 400, 'VALIDATION_ERROR'); next(error); }
+      // Unticking "default" on the only default keeps it default; choose another address as default instead.
+      target.set({ ...address, isDefault: address.isDefault || target.isDefault });
+      ensureOneDefault(user); await user.save(); return success(res, target);
+    } catch (error) { if (error instanceof z.ZodError) return fail(res, firstIssue(error, 'Invalid address'), 400, 'VALIDATION_ERROR'); next(error); }
+  });
+  router.put('/addresses/:id/default', customerAuth, async (req, res, next) => {
+    try {
+      if (!objectIdPattern.test(req.params.id)) return fail(res, 'Address not found', 404, 'NOT_FOUND');
+      const user = await User.findById(req.customer._id); const target = user.addresses.id(req.params.id);
+      if (!target) return fail(res, 'Address not found', 404, 'NOT_FOUND');
+      user.addresses.forEach((item) => { item.isDefault = String(item._id) === req.params.id; });
+      await user.save(); return success(res, user.addresses);
+    } catch (error) { next(error); }
   });
   router.delete('/addresses/:id', customerAuth, async (req, res, next) => {
     try {
+      if (!objectIdPattern.test(req.params.id)) return fail(res, 'Address not found', 404, 'NOT_FOUND');
       const user = await User.findById(req.customer._id); const target = user.addresses.id(req.params.id);
-      if (!target) return fail(res, 'Address not found', 404, 'NOT_FOUND'); const wasDefault = target.isDefault; target.deleteOne();
-      if (wasDefault && user.addresses.length) user.addresses[0].isDefault = true; await user.save(); return success(res, { deleted: true });
+      if (!target) return fail(res, 'Address not found', 404, 'NOT_FOUND'); target.deleteOne();
+      ensureOneDefault(user); await user.save(); return success(res, { deleted: true });
+    } catch (error) { next(error); }
+  });
+
+  // Enquiry status: only enquiries sent while signed in are linked to the account (never matched by email,
+  // which is not verified). The storefront posts through /customer/enquiries/submit/* when a customer is signed in.
+  router.use('/enquiries/submit', async (req, _res, next) => {
+    try { req.customerOwner = await resolveLiveCustomerOwner(req); } catch { req.customerOwner = null; }
+    next();
+  }, createEnquirySubmitRouter(env));
+  router.get('/enquiries', customerAuth, async (req, res, next) => {
+    try {
+      const [general, product] = await Promise.all([
+        Enquiry.find({ user: req.customer._id }).select('source message status appointment createdAt updatedAt').sort({ createdAt: -1 }).limit(50).lean(),
+        ProductEnquiry.find({ user: req.customer._id }).select('source message status productSnapshot createdAt updatedAt').sort({ createdAt: -1 }).limit(50).lean(),
+      ]);
+      const rows = [
+        ...general.map((item) => ({ _id: item._id, type: item.source === 'appointment' ? 'appointment' : 'general', source: item.source, message: String(item.message || '').slice(0, 500), status: item.status, appointment: item.appointment, createdAt: item.createdAt, updatedAt: item.updatedAt })),
+        ...product.map((item) => ({ _id: item._id, type: 'product', source: item.source, message: String(item.message || '').slice(0, 500), status: item.status, product: item.productSnapshot, createdAt: item.createdAt, updatedAt: item.updatedAt })),
+      ].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 50);
+      return success(res, rows);
     } catch (error) { next(error); }
   });
 
@@ -402,35 +518,77 @@ function createRouter(env) {
       email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()),
     }).strict(),
     storePickup: z.boolean().default(false),
+    // Signed-in customers may pick one of their saved addresses; the server copies it from their account.
+    addressId: z.string().regex(objectIdPattern).optional(),
     address: z.object({
       line1: z.string().trim().max(200).optional(),
+      line2: z.string().trim().max(200).optional(),
       city: z.string().trim().max(100).optional(),
+      state: z.string().trim().max(100).optional(),
       pincode: z.string().trim().regex(/^\d{6}$/).optional(),
     }).strict().optional(),
     giftMessage: z.object({ to: z.string().trim().max(120).optional(), message: z.string().trim().max(500).optional(), from: z.string().trim().max(120).optional() }).strict().optional(),
     couponCode: z.string().trim().max(64).optional(),
     idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,80}$/),
-  }).strict().refine((input) => input.storePickup || (input.address?.line1 && input.address?.city && input.address?.pincode), { message: 'Delivery address is required' });
+  }).strict().refine((input) => input.storePickup || input.addressId || (input.address?.line1 && input.address?.city && input.address?.pincode), { message: 'Delivery address is required' });
+  const compact = (value) => Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined && entry !== ''));
+  // Builds the order's shipping address from trusted data: the saved address in the customer's own account,
+  // or the address typed at checkout. Returns { address } or { error: [message, status, code] }.
+  async function checkoutAddress(input, owner) {
+    const { contact } = input;
+    if (input.storePickup) return { address: { name: contact.name, phone: contact.phone, line1: 'Store pickup', country: 'India' } };
+    if (input.addressId) {
+      if (!owner) return { error: ['Sign in again to use a saved address.', 401, 'UNAUTHORIZED'] };
+      const user = await User.findOne({ _id: owner.user, 'addresses._id': input.addressId }).select({ addresses: { $elemMatch: { _id: input.addressId } } }).lean();
+      const saved = user?.addresses?.[0];
+      if (!saved) return { error: ['The selected address was not found in your account.', 400, 'INVALID_ADDRESS'] };
+      return { address: compact({ name: saved.name, phone: saved.phone, line1: saved.line1, line2: saved.line2, city: saved.city, state: saved.state, pincode: saved.pincode, country: saved.country || 'India', savedAddressId: saved._id }) };
+    }
+    const { line1, line2, city, state, pincode } = input.address;
+    return { address: compact({ name: contact.name, phone: contact.phone, line1, line2, city, state, pincode, country: 'India' }) };
+  }
+  const sameItems = (orderItems, priced) => orderItems.length === priced.length && priced.every(({ item, unitPricePaise }, index) => {
+    const saved = orderItems[index];
+    return String(saved.product) === item.product && saved.qty === item.qty && (saved.purity || '') === (item.purity || '') && (saved.colour || '') === (item.colour || '') && (saved.diamondQuality || '') === (item.diamondQuality || '') && (saved.size || '') === (item.size || '') && saved.unitPricePaise === unitPricePaise;
+  });
   const newOrderNo = () => {
     const now = new Date(Date.now() + 5.5 * 60 * 60 * 1000); // IST date in the order number
     return `BD${now.toISOString().slice(2, 10).replace(/-/g, '')}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   };
 
+  // Step 1 of checkout: save the customer's details as a pending, unpaid order before payment starts, so admins see
+  // it even if payment is never completed. Prices come from the server. The idempotency key makes retries and
+  // double clicks return the same order; re-submitting the same key before payment updates contact/address only.
   router.post('/order-enquiry', orderEnquiryLimit, async (req, res, next) => {
     try {
       const input = orderEnquirySchema.parse(req.body);
-      const existing = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('orderNo').lean();
-      if (existing) return success(res, { orderNo: existing.orderNo });
+      const owner = await resolveLiveCustomerOwner(req);
+      const shipping = await checkoutAddress(input, owner);
+      if (shipping.error) return fail(res, ...shipping.error);
+      const { contact } = input;
+      const existing = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('orderNo user items paymentStatus status totals coupon').lean();
+      if (existing) {
+        if (existing.user && String(existing.user) !== String(owner?.user || '')) return fail(res, 'This checkout belongs to another session. Please refresh and try again.', 409, 'CHECKOUT_CONFLICT');
+        if (FINAL_PAYMENT.includes(existing.paymentStatus) || existing.status !== 'pending') return success(res, { orderNo: existing.orderNo, discountPaise: existing.totals?.discount || 0, totalPaise: existing.totals?.grandTotal });
+        const repriced = await priceCartItems(input.items);
+        if (repriced.error) return fail(res, ...repriced.error);
+        if (!sameItems(existing.items || [], repriced.lines) || (normalizeCode(input.couponCode || '') || '') !== (existing.coupon?.code || '')) {
+          return fail(res, 'Your cart changed after checkout started. Please review your cart and place the order again.', 409, 'CHECKOUT_CHANGED');
+        }
+        const gift = input.giftMessage?.to || input.giftMessage?.message ? input.giftMessage : undefined;
+        await Order.updateOne({ _id: existing._id, paymentStatus: { $nin: FINAL_PAYMENT } }, {
+          $set: { customerSnapshot: { name: contact.name, email: contact.email, phone: contact.phone }, storePickup: input.storePickup, shippingAddress: shipping.address, giftMessage: gift, ...(owner && !existing.user ? { user: owner.user } : {}) },
+        });
+        return success(res, { orderNo: existing.orderNo, discountPaise: existing.totals?.discount || 0, totalPaise: existing.totals?.grandTotal });
+      }
       const priced = await priceCartItems(input.items);
       if (priced.error) return fail(res, ...priced.error);
-      const owner = await resolveLiveCustomerOwner(req);
       const items = priced.lines.map(({ product, item, unitPricePaise, lineTotalPaise }) => ({
         product: product._id, sku: product.sku, name: product.name, image: product.thumbnail || product.images?.[0]?.asset || undefined,
         purity: item.purity, colour: item.colour, diamondQuality: item.diamondQuality, size: item.size,
         qty: item.qty, unitPricePaise, lineTotalPaise,
       }));
       const subtotal = items.reduce((sum, line) => sum + line.lineTotalPaise, 0);
-      const { contact } = input;
       let applied = null;
       if (input.couponCode && normalizeCode(input.couponCode)) {
         applied = await evaluateCoupon(input.couponCode, priced.lines, { phone: contact.phone });
@@ -447,30 +605,27 @@ function createRouter(env) {
             user: owner?.user,
             customerSnapshot: { name: contact.name, email: contact.email, phone: contact.phone },
             storePickup: input.storePickup,
-            shippingAddress: input.storePickup
-              ? { name: contact.name, phone: contact.phone, line1: 'Store pickup', country: 'India' }
-              : { name: contact.name, phone: contact.phone, line1: input.address.line1, city: input.address.city, pincode: input.address.pincode, country: 'India' },
+            shippingAddress: shipping.address,
             items,
             giftMessage: gift,
             ...(applied ? { coupon: { code: applied.coupon.code, discountPaise: discount } } : {}),
             totals: { subtotal, discount, tax: 0, shipping: 0, grandTotal: subtotal - discount },
             paymentMethod: 'enquiry',
+            paymentStatus: 'pending',
             status: 'pending',
-            statusHistory: [{ status: 'pending', note: 'Order enquiry placed on the website; payment not collected.' }],
+            statusHistory: [{ status: 'pending', note: 'Checkout details submitted on the website; awaiting payment.' }],
             idempotencyKey: input.idempotencyKey,
           });
         } catch (error) {
           if (error.code !== 11000) { if (applied) await releaseCoupon(applied.coupon); throw error; }
           if (error.keyPattern?.idempotencyKey) {
             if (applied) await releaseCoupon(applied.coupon);
-            const placed = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('orderNo').lean();
-            return success(res, { orderNo: placed.orderNo });
+            const placed = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('orderNo totals').lean();
+            return success(res, { orderNo: placed.orderNo, discountPaise: placed.totals?.discount || 0, totalPaise: placed.totals?.grandTotal });
           }
         }
       }
       if (!order) { if (applied) await releaseCoupon(applied.coupon); throw new Error('Could not allocate an order number'); }
-      if (owner) await Cart.updateOne({ user: owner.user }, { $set: { items: [] } });
-      else if (/^[a-f\d]{64}$/i.test(req.cookies?.cart_guest || '')) await Cart.updateOne({ guestId: req.cookies.cart_guest }, { $set: { items: [] } });
       return created(res, { orderNo: order.orderNo, discountPaise: discount, totalPaise: subtotal - discount });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Please check your contact and delivery details', 400, 'VALIDATION_ERROR');
@@ -479,54 +634,132 @@ function createRouter(env) {
   });
 
   const razorpayConfigured = Boolean(env.RAZORPAY_KEY && env.RAZORPAY_SECRET);
+  const razorpayAuth = () => `Basic ${Buffer.from(`${env.RAZORPAY_KEY}:${env.RAZORPAY_SECRET}`).toString('base64')}`;
+  const razorpayFetch = (path, options = {}) => (env.razorpayFetch || fetch)(`https://api.razorpay.com/v1${path}`, { ...options, headers: { Authorization: razorpayAuth(), ...(options.headers || {}) } });
+  // The order (saved before payment) is addressed by its idempotency key, a random value only the checkout browser holds.
+  const checkoutKey = z.string().regex(/^[A-Za-z0-9-]{16,80}$/);
+  async function clearPaidCart(req, order) {
+    if (order.user) await Cart.updateOne({ user: order.user }, { $set: { items: [] } });
+    else if (/^[a-f\d]{64}$/i.test(req.cookies?.cart_guest || '')) await Cart.updateOne({ guestId: req.cookies.cart_guest }, { $set: { items: [] } });
+  }
+
   router.post('/payment/razorpay/order', async (req, res, next) => {
     try {
       if (!razorpayConfigured) return fail(res, 'Online payment is not configured. Please contact the store.', 503, 'PAYMENT_UNAVAILABLE');
       await repairLegacyPaymentProviderIndex();
-      const { idempotencyKey } = z.object({ idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,80}$/) }).strict().parse(req.body);
-      const order = await Order.findOne({ idempotencyKey }).select('_id orderNo totals.grandTotal paymentStatus paymentMethod').lean();
+      const { idempotencyKey } = z.object({ idempotencyKey: checkoutKey }).strict().parse(req.body);
+      const order = await Order.findOne({ idempotencyKey }).select('_id orderNo status totals.grandTotal paymentStatus paymentMethod').lean();
       if (!order) return fail(res, 'Order not found. Please place the order again.', 404, 'ORDER_NOT_FOUND');
-      if (order.paymentStatus === 'paid') return fail(res, 'This order has already been paid.', 409, 'ALREADY_PAID');
-      const existingPayment = await Payment.findOne({ order: order._id, status: 'pending' }).sort({ createdAt: -1 }).lean();
-      if (existingPayment?.providerOrderId) return success(res, { key: env.RAZORPAY_KEY, razorpayOrderId: existingPayment.providerOrderId, amountPaise: existingPayment.amountPaise, orderNo: order.orderNo });
+      if (FINAL_PAYMENT.includes(order.paymentStatus)) return fail(res, 'This order has already been paid.', 409, 'ALREADY_PAID');
+      if (order.status !== 'pending') return fail(res, 'This order can no longer be paid online. Please contact the store.', 409, 'ORDER_CLOSED');
       const amountPaise = Number(order.totals?.grandTotal);
       if (!Number.isSafeInteger(amountPaise) || amountPaise <= 0) return fail(res, 'Order total is invalid.', 400, 'INVALID_ORDER_TOTAL');
-      const response = await fetch('https://api.razorpay.com/v1/orders', {
-        method: 'POST', headers: { Authorization: `Basic ${Buffer.from(`${env.RAZORPAY_KEY}:${env.RAZORPAY_SECRET}`).toString('base64')}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ amount: amountPaise, currency: 'INR', receipt: order.orderNo, notes: { orderId: String(order._id) } }),
-      });
-      if (!response.ok) throw new AppError('Payment provider could not create an order. Please retry.', 502, 'PAYMENT_PROVIDER_ERROR');
-      const providerOrder = await response.json();
-      await Payment.create({ order: order._id, provider: 'razorpay', providerOrderId: providerOrder.id, amountPaise, status: 'pending' });
-      await Order.updateOne({ _id: order._id }, { $set: { paymentMethod: 'razorpay' } });
-      return success(res, { key: env.RAZORPAY_KEY, razorpayOrderId: providerOrder.id, amountPaise, orderNo: order.orderNo });
+      // Retrying after a failed or cancelled attempt reuses the same Razorpay order (it accepts further attempts).
+      const existingPayment = await Payment.findOne({ order: order._id, provider: 'razorpay', status: { $in: ['pending', 'failed', 'cancelled'] }, amountPaise }).sort({ createdAt: -1 }).lean();
+      let payment = existingPayment;
+      if (!payment?.providerOrderId) {
+        const response = await razorpayFetch('/orders', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ amount: amountPaise, currency: 'INR', receipt: order.orderNo, notes: { orderId: String(order._id), orderNo: order.orderNo } }),
+        });
+        if (!response.ok) throw new AppError('Payment provider could not create an order. Please retry.', 502, 'PAYMENT_PROVIDER_ERROR');
+        const providerOrder = await response.json();
+        payment = await Payment.create({ order: order._id, provider: 'razorpay', providerOrderId: providerOrder.id, amountPaise, status: 'pending' });
+      } else if (payment.status !== 'pending') {
+        await Payment.updateOne({ _id: payment._id, status: { $ne: 'paid' } }, { $set: { status: 'pending' } });
+      }
+      await Order.updateOne({ _id: order._id, paymentStatus: { $nin: FINAL_PAYMENT } }, { $set: { paymentMethod: 'razorpay', paymentStatus: 'pending' } });
+      return success(res, { key: env.RAZORPAY_KEY, razorpayOrderId: payment.providerOrderId, amountPaise, orderNo: order.orderNo });
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment request.', 400, 'VALIDATION_ERROR'); next(error); }
   });
 
   router.post('/payment/razorpay/verify', async (req, res, next) => {
     try {
       if (!razorpayConfigured) return fail(res, 'Online payment is not configured.', 503, 'PAYMENT_UNAVAILABLE');
-      const input = z.object({ idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,80}$/), razorpay_order_id: z.string().min(1).max(100), razorpay_payment_id: z.string().min(1).max(100), razorpay_signature: z.string().regex(/^[a-f\d]{64}$/i) }).strict().parse(req.body);
-      const order = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('_id orderNo paymentStatus').lean();
+      const input = z.object({ idempotencyKey: checkoutKey, razorpay_order_id: z.string().min(1).max(100), razorpay_payment_id: z.string().min(1).max(100), razorpay_signature: z.string().regex(/^[a-f\d]{64}$/i) }).strict().parse(req.body);
+      const order = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('_id orderNo user paymentStatus').lean();
       if (!order) return fail(res, 'Order not found.', 404, 'ORDER_NOT_FOUND');
-      const payment = await Payment.findOne({ order: order._id, provider: 'razorpay', providerOrderId: input.razorpay_order_id });
+      const payment = await Payment.findOne({ order: order._id, provider: 'razorpay', providerOrderId: input.razorpay_order_id }).lean();
       if (!payment) return fail(res, 'Payment does not match this order.', 400, 'PAYMENT_MISMATCH');
       const expected = crypto.createHmac('sha256', env.RAZORPAY_SECRET).update(`${input.razorpay_order_id}|${input.razorpay_payment_id}`).digest();
       const provided = Buffer.from(input.razorpay_signature, 'hex');
       if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) return fail(res, 'Payment verification failed.', 400, 'PAYMENT_SIGNATURE_INVALID');
-      const providerResponse = await fetch(`https://api.razorpay.com/v1/payments/${encodeURIComponent(input.razorpay_payment_id)}`, {
-        headers: { Authorization: `Basic ${Buffer.from(`${env.RAZORPAY_KEY}:${env.RAZORPAY_SECRET}`).toString('base64')}` },
-      });
+      if (order.paymentStatus === 'paid') { await clearPaidCart(req, order); return success(res, { orderNo: order.orderNo, paymentStatus: 'paid' }); }
+      const providerResponse = await razorpayFetch(`/payments/${encodeURIComponent(input.razorpay_payment_id)}`);
       if (!providerResponse.ok) throw new AppError('Payment status could not be confirmed. Please contact the store before retrying.', 502, 'PAYMENT_STATUS_UNAVAILABLE');
       const providerPayment = await providerResponse.json();
       if (providerPayment.order_id !== input.razorpay_order_id || providerPayment.amount !== payment.amountPaise || providerPayment.status !== 'captured') {
         return fail(res, 'Razorpay has not confirmed a captured payment for this order.', 409, 'PAYMENT_NOT_CAPTURED');
       }
-      payment.providerPaymentId = input.razorpay_payment_id; payment.signatureVerified = true; payment.status = 'paid'; await payment.save();
-      await Order.updateOne({ _id: order._id }, { $set: { paymentStatus: 'paid', paymentMethod: 'razorpay' } });
+      await markOrderPaid(env, { orderId: order._id, payment, providerPaymentId: input.razorpay_payment_id, source: 'checkout' });
+      await clearPaidCart(req, order);
       return success(res, { orderNo: order.orderNo, paymentStatus: 'paid' });
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment verification details.', 400, 'VALIDATION_ERROR'); next(error); }
   });
+
+  // The checkout reports a closed window or failed attempt. The browser is not trusted: Razorpay is asked what
+  // happened to this order. Captured -> paid; a failed attempt -> failed; no attempt -> cancelled. Paid is never undone.
+  router.post('/payment/razorpay/failure', async (req, res, next) => {
+    try {
+      if (!razorpayConfigured) return fail(res, 'Online payment is not configured.', 503, 'PAYMENT_UNAVAILABLE');
+      const input = z.object({ idempotencyKey: checkoutKey, razorpay_order_id: z.string().min(1).max(100).optional(), reason: z.enum(['cancelled', 'failed']) }).strip().parse(req.body);
+      const order = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('_id orderNo user paymentStatus').lean();
+      if (!order) return fail(res, 'Order not found.', 404, 'ORDER_NOT_FOUND');
+      if (FINAL_PAYMENT.includes(order.paymentStatus)) return success(res, { orderNo: order.orderNo, paymentStatus: order.paymentStatus });
+      const payment = await Payment.findOne({ order: order._id, provider: 'razorpay', ...(input.razorpay_order_id ? { providerOrderId: input.razorpay_order_id } : {}) }).sort({ createdAt: -1 }).lean();
+      if (!payment?.providerOrderId) return fail(res, 'Payment does not match this order.', 400, 'PAYMENT_MISMATCH');
+      const response = await razorpayFetch(`/orders/${encodeURIComponent(payment.providerOrderId)}/payments`);
+      if (!response.ok) throw new AppError('Payment status could not be checked. Please retry.', 502, 'PAYMENT_STATUS_UNAVAILABLE');
+      const attempts = (await response.json())?.items || [];
+      const captured = attempts.find((attempt) => attempt.status === 'captured' && attempt.amount === payment.amountPaise);
+      if (captured) {
+        await markOrderPaid(env, { orderId: order._id, payment, providerPaymentId: captured.id, source: 'checkout' });
+        await clearPaidCart(req, order);
+        return success(res, { orderNo: order.orderNo, paymentStatus: 'paid' });
+      }
+      const failedAttempt = attempts.find((attempt) => attempt.status === 'failed');
+      const status = failedAttempt ? 'failed' : 'cancelled';
+      await markOrderPaymentUnsuccessful({ orderId: order._id, payment, status, reason: failedAttempt?.error_description || failedAttempt?.error_reason });
+      return success(res, { orderNo: order.orderNo, paymentStatus: status });
+    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment status report.', 400, 'VALIDATION_ERROR'); next(error); }
+  });
+
+  // Razorpay webhook (Dashboard > Webhooks; events payment.captured, order.paid, payment.failed). Authenticated by
+  // the HMAC of the raw body with RAZORPAY_WEBHOOK_SECRET; each event id is processed once.
+  router.post('/payment/razorpay/webhook', async (req, res, next) => {
+    try {
+      if (!env.RAZORPAY_WEBHOOK_SECRET) return fail(res, 'Webhook is not configured.', 503, 'WEBHOOK_UNAVAILABLE');
+      const signature = String(req.get('x-razorpay-signature') || '');
+      const raw = req.rawBody;
+      if (!raw || !/^[a-f\d]{64}$/i.test(signature)) return fail(res, 'Invalid webhook signature.', 400, 'WEBHOOK_SIGNATURE_INVALID');
+      const expected = crypto.createHmac('sha256', env.RAZORPAY_WEBHOOK_SECRET).update(raw).digest();
+      const provided = Buffer.from(signature, 'hex');
+      if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) return fail(res, 'Invalid webhook signature.', 400, 'WEBHOOK_SIGNATURE_INVALID');
+      const event = req.body || {};
+      const entity = event.payload?.payment?.entity || {};
+      const providerOrderId = entity.order_id || event.payload?.order?.entity?.id;
+      const eventId = String(req.get('x-razorpay-event-id') || `${event.event}:${entity.id || providerOrderId}`).slice(0, 120);
+      if (!providerOrderId) return success(res, { ignored: true });
+      // Record the event first; a repeat delivery matches no document and is acknowledged without side effects.
+      const payment = await Payment.findOneAndUpdate(
+        { provider: 'razorpay', providerOrderId, 'webhookEvents.id': { $ne: eventId } },
+        { $push: { webhookEvents: { id: eventId, type: String(event.event || '').slice(0, 60) } } },
+        { returnDocument: 'after' },
+      ).lean();
+      if (!payment) return success(res, { duplicate: true });
+      if (['payment.captured', 'order.paid'].includes(event.event)) {
+        if (entity.amount !== undefined && entity.amount !== payment.amountPaise) {
+          logger.warn({ event: 'razorpay.webhook', providerOrderId }, 'webhook amount does not match payment');
+          return success(res, { ignored: true });
+        }
+        await markOrderPaid(env, { orderId: payment.order, payment, providerPaymentId: entity.id, source: 'webhook' });
+      } else if (event.event === 'payment.failed') {
+        await markOrderPaymentUnsuccessful({ orderId: payment.order, payment, status: 'failed', reason: entity.error_description || entity.error_reason });
+      }
+      return success(res, { received: true });
+    } catch (error) { next(error); }
+  });
+
   router.post('/cart/merge', customerAuth, async (req, res, next) => {
     try {
       const guestId = req.cookies?.cart_guest; if (!guestId) return success(res, { merged: false });

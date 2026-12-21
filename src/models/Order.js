@@ -72,7 +72,8 @@ const orderSchema = new mongoose.Schema(
     paymentMethod: String,
     paymentStatus: {
       type: String,
-      enum: ['pending', 'paid', 'failed', 'refunded', 'partially_refunded'],
+      // pending: saved before payment · cancelled: customer closed checkout without paying (order kept for admins).
+      enum: ['pending', 'paid', 'failed', 'cancelled', 'refunded', 'partially_refunded'],
       default: 'pending',
     },
     status: { type: String, enum: ORDER_STATUSES, default: 'pending' },

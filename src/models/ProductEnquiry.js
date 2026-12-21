@@ -4,6 +4,8 @@ const productEnquirySchema = new mongoose.Schema(
   {
     product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true },
     sampleFile: mongoose.Schema.Types.ObjectId,
+    // Signed-in customer who sent it (shown under Account > Enquiry Status); absent for guests.
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true },
     productSnapshot: { sku: String, name: String },
     name: { type: String, required: true, trim: true },
     mobile: { type: String, trim: true },

@@ -2,6 +2,8 @@ const mongoose = require('mongoose');
 
 const enquirySchema = new mongoose.Schema(
   {
+    // Signed-in customer who sent it (shown under Account > Enquiry Status); absent for guests.
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true },
     name: { type: String, required: true, trim: true },
     phone: { type: String, trim: true },
     email: { type: String, lowercase: true, trim: true },

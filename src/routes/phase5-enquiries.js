@@ -230,7 +230,8 @@ function createPublicRouter(env) {
     message: z.string().trim().max(1000).optional().default(''),
   }).strict();
   const hashIp = (ip) => crypto.createHmac('sha256', env.REFRESH_TOKEN_SECRET).update(String(ip || 'unknown')).digest('hex');
-  const metadata = (req) => ({ ipHash: hashIp(req.ip), userAgent: String(req.get('user-agent') || '').slice(0, 300) });
+  // req.customerOwner is set only when this router is mounted under /api/customer (where the session cookie is sent).
+  const metadata = (req) => ({ ipHash: hashIp(req.ip), userAgent: String(req.get('user-agent') || '').slice(0, 300), ...(req.customerOwner?.user ? { user: req.customerOwner.user } : {}) });
 
   router.post('/general', submitLimit, async (req, res, next) => {
     let sampleFile;

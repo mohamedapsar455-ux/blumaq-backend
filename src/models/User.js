@@ -24,7 +24,10 @@ const userSchema = new mongoose.Schema(
     panHash: { type: String, select: false },
     passwordHash: { type: String, select: false },
     passwordResetCodeHash: { type: String, select: false },
+    // Single-use reset link token (SHA-256 of the emailed value); shares passwordResetExpiresAt with the code.
+    passwordResetTokenHash: { type: String, select: false },
     passwordResetExpiresAt: { type: Date, select: false },
+    passwordResetAttempts: { type: Number, select: false },
     emailVerifiedAt: Date,
     phoneVerifiedAt: Date,
     avatar: { type: mongoose.Schema.Types.ObjectId, ref: 'Asset' },
@@ -55,5 +58,6 @@ const userSchema = new mongoose.Schema(
 userSchema.index({ email: 1 }, { unique: true, sparse: true });
 userSchema.index({ phone: 1 }, { unique: true, sparse: true });
 userSchema.index({ panHash: 1 }, { unique: true, sparse: true });
+userSchema.index({ passwordResetTokenHash: 1 }, { sparse: true });
 
 module.exports = mongoose.model('User', userSchema);

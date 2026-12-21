@@ -38,7 +38,8 @@
     "import:blogs": "node scripts/import-legacy-blogs.js",
     "check:catalogue": "node scripts/check-catalogue.js",
     "seed": "node scripts/create-super-admin.js",
-    "assets:migrate-cloudinary": "node scripts/migrate-assets-to-cloudinary.js"
+    "assets:migrate-cloudinary": "node scripts/migrate-assets-to-cloudinary.js",
+    "mail:check": "node scripts/check-mail.js"
   },
   "allowScripts": {
     "mongodb-memory-server@11.4.0": true

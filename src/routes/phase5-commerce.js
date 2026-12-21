@@ -12,6 +12,8 @@ const { createCsrf } = require('../middleware/csrf');
 const { withAuditedMutation } = require('../services/audit.service');
 const { AppError } = require('../utils/AppError');
 const { success, paginated, created, fail } = require('../utils/response');
+const Payment = require('../models/Payment');
+const { notifyOrderStatus, notifyShipment } = require('../services/customer-notifications.service');
 
 const PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 100;
@@ -183,7 +185,7 @@ function createRouter(env) {
     body: EMPTY_BODY,
     query: pageQuery.extend({
       status: z.enum(['pending', 'confirmed', 'processing', 'out_for_delivery', 'delivered', 'cancelled', 'returned']).optional(),
-      paymentStatus: z.enum(['pending', 'paid', 'failed', 'refunded', 'partially_refunded']).optional(),
+      paymentStatus: z.enum(['pending', 'paid', 'failed', 'cancelled', 'refunded', 'partially_refunded']).optional(),
     }).strict(),
     params: z.object({}).strict(),
   }).strict()), async (req, res, next) => {
@@ -202,7 +204,7 @@ function createRouter(env) {
         ];
       }
       const [docs, total] = await Promise.all([
-        Order.find(filter).select('orderNo customerSnapshot.name customerSnapshot.email customerSnapshot.phone status paymentStatus totals.grandTotal currency createdAt')
+        Order.find(filter).select('orderNo user customerSnapshot.name customerSnapshot.email customerSnapshot.phone storePickup status paymentStatus paymentMethod totals.grandTotal currency createdAt updatedAt')
           .sort({ createdAt: -1, _id: 1 }).skip((page - 1) * limit).limit(limit).lean(),
         Order.countDocuments(filter),
       ]);
@@ -219,7 +221,9 @@ function createRouter(env) {
         'orderNo user customerSnapshot shippingAddress billingAddress storePickup items.product items.sku items.name items.image items.purity items.colour items.diamondQuality items.size items.qty items.unitPricePaise items.discountPaise items.taxPercent items.taxPaise items.shippingPaise items.lineTotalPaise coupon.code coupon.discountPaise giftMessage.to giftMessage.message giftMessage.from totals currency paymentMethod paymentStatus status statusHistory.status statusHistory.at statusHistory.note shipment.carrier shipment.trackingNo shipment.trackingUrl shipment.shippedAt shipment.deliveredAt invoice.number invoice.assetId invoice.issuedAt createdAt updatedAt __v',
       ).lean();
       if (!order) return fail(res, 'Order not found', 404, 'NOT_FOUND');
-      return success(res, order);
+      // Payment attempts for this order (provider references and outcome only; no card data is stored).
+      const payments = await Payment.find({ order: order._id }).select('provider providerOrderId providerPaymentId amountPaise status signatureVerified failureReason createdAt updatedAt').sort({ createdAt: -1 }).lean();
+      return success(res, { ...order, payments });
     } catch (error) { next(error); }
   });
 
@@ -258,6 +262,8 @@ function createRouter(env) {
         return order;
       });
       if (!updated) return fail(res, 'Order changed; reload before updating', 409, 'VERSION_CONFLICT');
+      // Customer email after the change is committed; a mail failure is logged and never fails the update.
+      notifyOrderStatus(env, updated._id).catch(() => {});
       return success(res, { _id: updated._id, status: updated.status, statusHistory: updated.statusHistory, __v: updated.__v });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid order status input', 400, 'VALIDATION_ERROR');
@@ -277,6 +283,7 @@ function createRouter(env) {
     try {
       if (!mongoose.Types.ObjectId.isValid(req.params.id)) return fail(res, 'Invalid order ID', 400, 'INVALID_ID');
       const input = shipmentSchema.parse(req.body);
+      let trackingAdded = false;
       const updated = await withAuditedMutation(req, {
         action: 'order.shipment.update', entity: 'order', entityId: req.params.id,
         diff: { fields: Object.keys(input).filter((key) => key !== '__v') },
@@ -284,6 +291,8 @@ function createRouter(env) {
         const order = await Order.findOne({ _id: req.params.id, __v: input.__v }).session(session);
         if (!order) return null;
         if (!order.shipment) order.shipment = {};
+        trackingAdded = Boolean(input.trackingNo) && input.trackingNo !== order.shipment.trackingNo;
+        if (trackingAdded && !order.shipment.shippedAt) order.shipment.shippedAt = new Date();
         if (input.carrier !== undefined) order.shipment.carrier = input.carrier;
         if (input.trackingNo !== undefined) order.shipment.trackingNo = input.trackingNo;
         if (input.trackingUrl !== undefined) order.shipment.trackingUrl = input.trackingUrl || undefined;
@@ -293,6 +302,7 @@ function createRouter(env) {
         return order;
       });
       if (!updated) return fail(res, 'Order changed; reload before updating', 409, 'VERSION_CONFLICT');
+      if (trackingAdded) notifyShipment(env, updated._id).catch(() => {});
       return success(res, { _id: updated._id, shipment: updated.shipment, __v: updated.__v });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid shipment details', 400, 'VALIDATION_ERROR');

@@ -14,6 +14,10 @@ const envSchema = z.object({
   USER_SITE_URL: z.string().url().default('http://localhost:5173'),
   SMTP_HOST: z.string().trim().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(465),
+  // true = TLS from connect (Gmail port 465); false = STARTTLS (port 587). Unset: true only for port 465.
+  SMTP_SECURE: z.enum(['true', 'false', '']).optional(),
+  SMTP_FROM_NAME: z.string().trim().max(80).optional(),
+  FORGOT_PASSWORD_LIMIT: z.coerce.number().int().positive().default(5),
   SMTP_USER: z.string().trim().optional(),
   SMTP_PASS: z.string().optional(),
   SMTP_FROM: z.string().trim().optional(),
@@ -24,6 +28,7 @@ const envSchema = z.object({
   RAZORPAY_SECRET: z.string().trim().optional(),
   RAZORPAY_KEY_ID: z.string().trim().optional(),
   RAZORPAY_KEY_SECRET: z.string().trim().optional(),
+  RAZORPAY_WEBHOOK_SECRET: z.string().trim().optional(),
   CORS_ORIGINS: z.string().default(''),
   // Express "trust proxy" value: 'true', 'false', a hop count, or a comma-separated subnet list.
   TRUST_PROXY: z.string().trim().default('true'),

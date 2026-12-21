@@ -93,7 +93,8 @@ function createApp(env) {
   app.use(rateLimit({ ...limiterOptions, max: isProd ? Number(env.RATE_LIMIT_READ_MAX) || 3000 : 20000, skip: (req) => !isRead(req) }));
   app.use(rateLimit({ ...limiterOptions, max: isProd ? Number(env.RATE_LIMIT_WRITE_MAX) || 300 : 5000, skip: isRead }));
 
-  app.use(express.json({ limit: '1mb' }));
+  // Keep the exact bytes of Razorpay webhooks: their signature is an HMAC of the raw body.
+  app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { if (req.originalUrl.startsWith('/api/customer/payment/razorpay/webhook')) req.rawBody = Buffer.from(buf); } }));
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
   app.use(cookieParser());
   app.use(sanitize);
