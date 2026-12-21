@@ -544,6 +544,7 @@ module.exports = {
   prepareMediaImage,
   prepareMediaVideo,
   cleanupPreparedAsset,
+  migrateAssetToCloudinary,
   discardPreparedCategoryImage,
   getAssetStream,
   getAssetRangeStream,

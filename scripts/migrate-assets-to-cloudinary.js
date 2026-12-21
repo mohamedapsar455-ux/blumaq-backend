@@ -20,14 +20,19 @@ async function run() {
   await connectDB(env.MONGODB_URI, env.MONGODB_DB_NAME);
 
   const filter = { storageProvider: { $ne: 'cloudinary' }, visibility: { $ne: 'private' } };
+  const limitArg = process.argv.find((arg) => arg.startsWith('--limit='));
+  const limit = limitArg ? Number(limitArg.slice('--limit='.length)) : undefined;
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error('--limit must be a positive integer.');
   const total = await Asset.countDocuments(filter);
   let migrated = 0;
   let failed = 0;
   let files = 0;
-  process.stdout.write(`Migrating ${total} public assets to Cloudinary.\n`);
+  process.stdout.write(`Migrating ${limit ? `up to ${limit} of ` : ''}${total} public assets to Cloudinary.\n`);
 
   try {
-    const cursor = Asset.find(filter).sort({ _id: 1 }).lean().cursor();
+    let query = Asset.find(filter).sort({ _id: 1 });
+    if (limit) query = query.limit(limit);
+    const cursor = query.lean().cursor();
     for await (const asset of cursor) {
       try {
         const result = await migrateAssetToCloudinary(asset);
@@ -35,7 +40,9 @@ async function run() {
         process.stdout.write(`Asset ${asset._id}: ${result.migrated ? 'migrated' : result.reason || 'already moved'}\n`);
       } catch (error) {
         failed += 1;
-        process.stderr.write(`Asset ${asset._id}: failed (${error.code || error.name || 'ERROR'})\n`);
+        const detail = String(error.message || '').replace(/cloudinary:\/\/[^\s]+/gi, 'cloudinary://[redacted]').slice(0, 300);
+        process.stderr.write(`Asset ${asset._id}: failed (${error.code || error.name || 'ERROR'}${detail ? `: ${detail}` : ''})\n`);
+        if (error instanceof TypeError || ['ASSET_STORAGE_ERROR', 'ASSET_STORAGE_UNAVAILABLE'].includes(error.code)) break;
       }
     }
     process.stdout.write(`Complete: ${migrated} assets migrated, ${files} files uploaded, ${failed} failed.\n`);
