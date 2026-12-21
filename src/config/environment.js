@@ -24,6 +24,8 @@ const envSchema = z.object({
   TRUST_PROXY: z.string().trim().default('true'),
   RATE_LIMIT_READ_MAX: z.coerce.number().int().positive().default(3000),
   RATE_LIMIT_WRITE_MAX: z.coerce.number().int().positive().default(300),
+  AUTH_LOGIN_LIMIT: z.coerce.number().int().positive().default(10),
+  CUSTOMER_REGISTER_LIMIT: z.coerce.number().int().positive().default(30),
   DEV_PREVIEW_DRAFTS: z.enum(['true', 'false']).default('false'),
   UPLOAD_MAX_IMAGE_MB: z.coerce.number().positive().default(5),
   UPLOAD_MAX_VIDEO_MB: z.coerce.number().positive().default(50),

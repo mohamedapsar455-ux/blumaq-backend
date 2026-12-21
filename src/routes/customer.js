@@ -63,7 +63,20 @@ function createRouter(env) {
   const clearCookie = (res) => res.clearCookie('customer_token', { path: customerCookie.path, httpOnly: true, secure: customerCookie.secure, sameSite: customerCookie.sameSite, partitioned: customerCookie.partitioned });
   const tokenHash = (token) => crypto.createHmac('sha256', env.REFRESH_TOKEN_SECRET).update(token).digest('hex');
   const panHash = (pan) => crypto.createHmac('sha256', env.CREDENTIAL_ENCRYPTION_KEY).update(pan).digest('hex');
-  const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: Number(env.AUTH_LOGIN_LIMIT) || 8, standardHeaders: true, legacyHeaders: false });
+  const loginLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: Number(env.AUTH_LOGIN_LIMIT) || 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: { code: 'AUTH_RATE_LIMIT', message: 'Too many sign-in attempts from this network. Please wait a few minutes and try again.' } },
+  });
+  const registerLimit = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: Number(env.CUSTOMER_REGISTER_LIMIT) || 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: { code: 'REGISTRATION_RATE_LIMIT', message: 'Too many account creation attempts from this network. Please wait a few minutes and try again.' } },
+  });
   // The customer site is served on both the bare domain and www, so accept either form of USER_SITE_URL.
   const siteOrigins = new Set([env.USER_SITE_URL]);
   try {
@@ -109,7 +122,7 @@ function createRouter(env) {
     } catch (_error) { return fail(res, 'Invalid or expired session', 401, 'UNAUTHORIZED'); }
   }
 
-  router.post('/register', loginLimit, async (req, res, next) => {
+  router.post('/register', registerLimit, async (req, res, next) => {
     try {
       const input = z.object({ name: z.string().trim().min(1).max(120), email: z.string().email().max(200).transform((v) => v.toLowerCase()), phone: customerPhone, pan: customerPan, password: z.string().min(10).max(200) }).strict().parse(req.body);
       const user = await User.create({ name: input.name, email: input.email, phone: input.phone, panHash: panHash(input.pan), passwordHash: await bcrypt.hash(input.password, 12), status: 'active' });
