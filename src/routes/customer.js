@@ -142,47 +142,60 @@ function createRouter(env) {
     }
   });
 
-  router.post('/forgot-password', passwordResetLimit, async (req, res, next) => {
+  router.post('/forgot-password', async (req, res, next) => {
     try {
       const input = z.object({ email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()) }).strict().parse(req.body);
       if (!passwordResetEmailConfigured(env)) return fail(res, 'Password reset email is not configured. Please contact the store.', 503, 'RESET_EMAIL_UNAVAILABLE');
       const user = await User.findOne({ email: input.email, status: 'active' }).select('_id name email');
       if (user) {
-        const token = crypto.randomBytes(32).toString('base64url');
-        const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-        user.passwordResetTokenHash = tokenHash;
-        user.passwordResetExpiresAt = new Date(Date.now() + 30 * 60 * 1000);
+        const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+        const codeHash = crypto.createHash('sha256').update(`${input.email}:${code}`).digest('hex');
+        user.passwordResetCodeHash = codeHash;
+        user.passwordResetExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
         await user.save({ validateModifiedOnly: true });
-        try { await sendCustomerPasswordReset(env, { email: user.email, name: user.name, token }); }
+        try { await sendCustomerPasswordReset(env, { email: user.email, name: user.name, code }); }
         catch (error) {
-          await User.updateOne({ _id: user._id, passwordResetTokenHash: tokenHash }, { $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 } });
+          await User.updateOne({ _id: user._id, passwordResetCodeHash: codeHash }, { $unset: { passwordResetCodeHash: 1, passwordResetExpiresAt: 1 } });
           console.error('Customer password reset email failed:', error.message);
           return fail(res, 'We could not send the reset email. Please try again later or contact the store.', 503, 'RESET_EMAIL_FAILED');
         }
       }
-      return success(res, { message: 'If an account exists for this email, a password reset link has been sent.' });
+      return success(res, { message: 'If an account exists for this email, a password reset code has been sent.' });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Enter a valid email address', 400, 'VALIDATION_ERROR');
       next(error);
     }
   });
 
+  router.post('/verify-reset-code', passwordResetLimit, async (req, res, next) => {
+    try {
+      const input = z.object({ email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()), code: z.string().regex(/^\d{6}$/) }).strict().parse(req.body);
+      const codeHash = crypto.createHash('sha256').update(`${input.email}:${input.code}`).digest('hex');
+      const user = await User.findOne({ email: input.email, passwordResetCodeHash: codeHash, passwordResetExpiresAt: { $gt: new Date() }, status: 'active' }).select('_id');
+      if (!user) return fail(res, 'This code is incorrect or has expired. Request a new code and try again.', 400, 'RESET_CODE_INVALID');
+      return success(res, { verified: true });
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Enter the six-digit code sent to your email.', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
   router.post('/reset-password', passwordResetLimit, async (req, res, next) => {
     try {
-      const input = z.object({ token: z.string().min(30).max(200), newPassword: z.string().min(8).max(200) }).strict().parse(req.body);
-      const tokenHash = crypto.createHash('sha256').update(input.token).digest('hex');
+      const input = z.object({ email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()), code: z.string().regex(/^\d{6}$/), newPassword: z.string().min(8).max(200) }).strict().parse(req.body);
+      const codeHash = crypto.createHash('sha256').update(`${input.email}:${input.code}`).digest('hex');
       const passwordHash = await bcrypt.hash(input.newPassword, 12);
       const user = await User.findOneAndUpdate(
-        { passwordResetTokenHash: tokenHash, passwordResetExpiresAt: { $gt: new Date() }, status: 'active' },
-        { $set: { passwordHash }, $unset: { passwordResetTokenHash: 1, passwordResetExpiresAt: 1 }, $inc: { tokenVersion: 1 } },
+        { email: input.email, passwordResetCodeHash: codeHash, passwordResetExpiresAt: { $gt: new Date() }, status: 'active' },
+        { $set: { passwordHash }, $unset: { passwordResetCodeHash: 1, passwordResetExpiresAt: 1 }, $inc: { tokenVersion: 1 } },
         { returnDocument: 'after', projection: { _id: 1 } },
       );
-      if (!user) return fail(res, 'This reset link is invalid or has expired. Request a new one.', 400, 'RESET_TOKEN_INVALID');
+      if (!user) return fail(res, 'This code is invalid or has expired. Request a new code.', 400, 'RESET_CODE_INVALID');
       await Session.updateMany({ subjectType: 'user', subject: user._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
       clearCookie(res);
       return success(res, { message: 'Password updated. Please sign in with your new password.' });
     } catch (error) {
-      if (error instanceof z.ZodError) return fail(res, 'Choose a password with at least 8 characters and use a valid reset link.', 400, 'VALIDATION_ERROR');
+      if (error instanceof z.ZodError) return fail(res, 'Enter the six-digit code and a password with at least 8 characters.', 400, 'VALIDATION_ERROR');
       next(error);
     }
   });

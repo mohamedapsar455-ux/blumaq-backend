@@ -38,7 +38,7 @@ function smtpSession(socket) {
   };
 }
 
-async function sendCustomerPasswordReset(env, { email, name, token }) {
+async function sendCustomerPasswordReset(env, { email, name, code }) {
   if (!configured(env)) throw new Error('SMTP email settings are missing');
   const port = Number(env.SMTP_PORT) || 465;
   const implicitTls = port === 465;
@@ -63,16 +63,16 @@ async function sendCustomerPasswordReset(env, { email, name, token }) {
         socket.once('error', reject);
       });
       await secureSmtp.command(`EHLO ${String(env.SMTP_HOST).replace(/[^a-zA-Z0-9.-]/g, '')}`, 250);
-      await authenticateAndSend(secureSmtp, socket, env, { email, name, token });
+      await authenticateAndSend(secureSmtp, socket, env, { email, name, code });
       return;
     }
-    await authenticateAndSend(smtp, socket, env, { email, name, token });
+    await authenticateAndSend(smtp, socket, env, { email, name, code });
   } finally {
     socket.end();
   }
 }
 
-async function authenticateAndSend(smtp, socket, env, { email, name, token }) {
+async function authenticateAndSend(smtp, socket, env, { email, name, code }) {
     await smtp.command('AUTH LOGIN', 334);
     await smtp.command(Buffer.from(env.SMTP_USER).toString('base64'), 334);
     await smtp.command(Buffer.from(env.SMTP_PASS).toString('base64'), 235);
@@ -81,15 +81,15 @@ async function authenticateAndSend(smtp, socket, env, { email, name, token }) {
     await smtp.command(`MAIL FROM:<${from}>`, 250);
     await smtp.command(`RCPT TO:<${to}>`, 250);
     await smtp.command('DATA', 354);
-    const link = `${env.USER_SITE_URL}/account?resetToken=${encodeURIComponent(token)}`;
     const safeName = String(name || 'Customer').replace(/[\r\n]/g, ' ');
     const message = [
       `From: Blumaq Diamonds <${from}>`, `To: <${to}>`,
-      'Subject: Reset your Blumaq Diamonds password', 'MIME-Version: 1.0',
+      'Subject: Your Blumaq Diamonds password reset code', 'MIME-Version: 1.0',
       'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: 8bit', '',
       `Hello ${safeName},`, '',
-      'Use the link below to choose a new password. This link expires in 30 minutes and can only be used once.', '',
-      link, '', 'If you did not request this, you can ignore this email.', '', 'Blumaq Diamonds',
+      'Enter this one-time code to reset your password:', '', code, '',
+      'This code expires in 10 minutes and can only be used once.', '',
+      'If you did not request this, you can ignore this email.', '', 'Blumaq Diamonds',
     ].join('\r\n').replace(/(^|\r\n)\./g, '$1..');
     socket.write(`${message}\r\n.\r\n`);
     await smtp.read().then((reply) => { if (!reply.startsWith('250')) throw new Error('SMTP message was not accepted'); });
