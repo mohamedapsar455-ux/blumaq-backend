@@ -80,6 +80,57 @@ async function uploadToCloudinary(buffer, { publicId, resourceType = 'image', mi
   return result;
 }
 
+async function downloadGridFSFile(fileId) {
+  const chunks = [];
+  for await (const chunk of getBucket().openDownloadStream(fileId)) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
+async function migrateAssetToCloudinary(asset) {
+  if (!asset || asset.visibility === 'private') return { skipped: true, reason: 'private_asset' };
+  if (asset.storageProvider === 'cloudinary' && asset.cloudinaryUrl) return { skipped: true, reason: 'already_cloudinary' };
+  assetStorageProviderForMigration();
+
+  const sourceFiles = new Map();
+  for (const variant of asset.variants || []) {
+    if (variant.fileId) sourceFiles.set(String(variant.fileId), { fileId: variant.fileId, name: variant.name || 'variant', format: variant.format });
+  }
+  if (asset.fileId) sourceFiles.set(String(asset.fileId), { fileId: asset.fileId, name: 'original', format: asset.mimeType });
+  if (!sourceFiles.size) throw new AppError('Asset has no stored file to migrate', 422, 'ASSET_FILE_MISSING');
+
+  const uploaded = new Map();
+  for (const source of sourceFiles.values()) {
+    const file = await getBucket().find({ _id: source.fileId }).next();
+    if (!file) throw new AppError(`Stored file for asset ${asset._id} is missing`, 422, 'ASSET_FILE_MISSING');
+    const buffer = await downloadGridFSFile(source.fileId);
+    const contentType = file.metadata?.contentType || (source.name === 'original' ? asset.mimeType : 'image/webp');
+    const resourceType = contentType.startsWith('video/') ? 'video' : contentType.startsWith('image/') ? 'image' : 'raw';
+    const publicId = `blumaq/migrated/${asset._id}/${source.name}`;
+    const cloudFile = await uploadToCloudinary(buffer, { publicId, resourceType, mimeType: contentType });
+    uploaded.set(String(source.fileId), { publicId: cloudFile.public_id, url: cloudFile.secure_url, resourceType });
+  }
+
+  const main = uploaded.get(String(asset.fileId));
+  const variants = (asset.variants || []).map((variant) => {
+    const cloudFile = uploaded.get(String(variant.fileId));
+    return cloudFile ? { ...variant, cloudinaryUrl: cloudFile.url } : variant;
+  });
+  const update = await Asset.updateOne({ _id: asset._id, storageProvider: { $ne: 'cloudinary' } }, { $set: {
+    storageProvider: 'cloudinary', cloudinaryPublicId: main.publicId,
+    cloudinaryResourceType: main.resourceType, cloudinaryUrl: main.url, variants,
+  } });
+  if (update.modifiedCount) {
+    for (const source of sourceFiles.values()) await deleteFromGridFS(getBucket(), source.fileId);
+  }
+  return { migrated: Boolean(update.modifiedCount), files: uploaded.size };
+}
+
+function assetStorageProviderForMigration() {
+  if (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
+    throw new AppError('Cloudinary storage credentials are incomplete', 503, 'ASSET_STORAGE_UNAVAILABLE');
+  }
+}
+
 function cloudinaryVariantUrl(url, width) {
   return url.replace('/upload/', `/upload/w_${width},c_limit,f_webp,q_auto/`);
 }
