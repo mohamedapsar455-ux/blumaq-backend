@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { GridFSBucket } = require('mongodb');
 const crypto = require('crypto');
+const { Readable } = require('node:stream');
 const sharp = require('sharp');
 const Asset = require('../models/Asset');
 const { AppError } = require('../utils/AppError');
@@ -27,6 +28,76 @@ function getBucket() {
 
 function computeChecksum(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
+}
+
+function assetStorageProvider() {
+  const provider = String(process.env.ASSET_STORAGE_PROVIDER || 'gridfs').toLowerCase();
+  if (!['gridfs', 'cloudinary'].includes(provider)) throw new AppError('Unsupported asset storage provider', 500, 'ASSET_STORAGE_CONFIG');
+  if (provider === 'cloudinary' && (!process.env.CLOUDINARY_CLOUD_NAME || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET)) {
+    throw new AppError('Cloudinary storage is selected but its server credentials are incomplete', 503, 'ASSET_STORAGE_UNAVAILABLE');
+  }
+  return provider;
+}
+
+function cloudinarySignature(params) {
+  const canonical = Object.keys(params).sort().map((key) => `${key}=${params[key]}`).join('&');
+  return crypto.createHash('sha1').update(`${canonical}${process.env.CLOUDINARY_API_SECRET}`).digest('hex');
+}
+
+async function cloudinaryRequest(resourceType, action, params) {
+  const cloud = process.env.CLOUDINARY_CLOUD_NAME;
+  const apiKey = process.env.CLOUDINARY_API_KEY;
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signed = { ...params, timestamp };
+  const form = new FormData();
+  for (const [key, value] of Object.entries(signed)) form.append(key, String(value));
+  form.append('api_key', apiKey);
+  form.append('signature', cloudinarySignature(signed));
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloud)}/${resourceType}/${action}`, { method: 'POST', body: form });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    logger.error({ status: response.status, providerCode: result.error?.http_code }, 'Cloudinary asset operation failed');
+    throw new AppError('Cloudinary could not store the asset. Please retry.', 502, 'ASSET_STORAGE_ERROR');
+  }
+  return result;
+}
+
+async function uploadToCloudinary(buffer, { publicId, resourceType = 'image', mimeType }) {
+  const params = { public_id: publicId, overwrite: true, unique_filename: false };
+  const form = new FormData();
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signed = { ...params, timestamp };
+  for (const [key, value] of Object.entries(signed)) form.append(key, String(value));
+  form.append('api_key', process.env.CLOUDINARY_API_KEY);
+  form.append('signature', cloudinarySignature(signed));
+  form.append('file', new Blob([buffer], { type: mimeType }), publicId.split('/').pop());
+  const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(process.env.CLOUDINARY_CLOUD_NAME)}/${resourceType}/upload`, { method: 'POST', body: form });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    logger.error({ status: response.status, providerCode: result.error?.http_code }, 'Cloudinary upload failed');
+    throw new AppError('Cloudinary could not store the asset. Please retry.', 502, 'ASSET_STORAGE_ERROR');
+  }
+  return result;
+}
+
+function cloudinaryVariantUrl(url, width) {
+  return url.replace('/upload/', `/upload/w_${width},c_limit,f_webp,q_auto/`);
+}
+
+async function deleteCloudinaryAsset(publicId, resourceType = 'image') {
+  if (!publicId) return;
+  await cloudinaryRequest(resourceType, 'destroy', { public_id: publicId, invalidate: true });
+}
+
+async function cleanupPreparedAsset(prepared) {
+  if (!prepared?.created) return;
+  if (prepared.asset?.storageProvider === 'cloudinary') {
+    await deleteCloudinaryAsset(prepared.asset.cloudinaryPublicId, prepared.asset.cloudinaryResourceType);
+    return;
+  }
+  const provider = assetStorageProvider();
+  const bucket = provider === 'gridfs' ? getBucket() : null;
+  await Promise.all((prepared.fileIds || []).map((id) => deleteFromGridFS(bucket, id)));
 }
 
 async function uploadToGridFS(bucket, buffer, filename, metadata) {
@@ -76,17 +147,20 @@ async function prepareCategoryImage(buffer, { maxBytes = 5 * 1024 * 1024 } = {})
   });
   if (existing) return { asset: existing, created: false, fileIds: [] };
 
-  const bucket = getBucket();
+  const provider = assetStorageProvider();
+  const bucket = provider === 'gridfs' ? getBucket() : null;
   const assetId = new mongoose.Types.ObjectId();
   const fileIds = [];
   try {
-    const generated = await generateVariants(buffer, checksum, bucket, assetId);
+    const generated = await generateVariants(buffer, checksum, bucket, assetId, { publicId: `blumaq/category_image/${checksum}` });
     fileIds.push(...generated.variants.map(({ fileId }) => fileId));
     const sanitizedName = (detected.ext === 'jpg' ? 'category.jpg' : `category.${detected.ext}`);
     return {
       asset: {
         _id: assetId,
         fileId: generated.variants.find(({ name }) => name === 'original').fileId,
+        storageProvider: generated.storageProvider || 'gridfs',
+        ...(generated.cloudinary ? { cloudinaryPublicId: generated.cloudinary.publicId, cloudinaryResourceType: 'image', cloudinaryUrl: generated.cloudinary.url } : {}),
         filename: sanitizedName,
         originalFilename: sanitizedName,
         mimeType,
@@ -139,17 +213,20 @@ async function prepareMediaImage(buffer, { assetType, originalFilename, uploaded
   const checksum = computeChecksum(buffer);
   const existing = await Asset.findOne({ checksum, assetType, status: 'active' });
   if (existing) return { asset: existing, created: false, fileIds: [] };
-  const bucket = getBucket();
+  const provider = assetStorageProvider();
+  const bucket = provider === 'gridfs' ? getBucket() : null;
   const assetId = new mongoose.Types.ObjectId();
   let fileIds = [];
   try {
-    const generated = await generateVariants(buffer, checksum, bucket, assetId);
+    const generated = await generateVariants(buffer, checksum, bucket, assetId, { publicId: `blumaq/${assetType}/${checksum}` });
     fileIds = generated.variants.map(({ fileId }) => fileId);
     const safeName = String(originalFilename || `upload.${detected.ext}`).replace(/[^a-zA-Z0-9._-]/g, '-').slice(-120).toLowerCase();
     return {
       asset: {
         _id: assetId,
         fileId: generated.variants.find(({ name }) => name === 'original').fileId,
+        storageProvider: generated.storageProvider || 'gridfs',
+        ...(generated.cloudinary ? { cloudinaryPublicId: generated.cloudinary.publicId, cloudinaryResourceType: 'image', cloudinaryUrl: generated.cloudinary.url } : {}),
         filename: safeName || `upload.${detected.ext}`,
         originalFilename: safeName || `upload.${detected.ext}`,
         mimeType, size: buffer.length, width: metadata.width, height: metadata.height,
@@ -176,17 +253,20 @@ async function prepareMediaVideo(buffer, { originalFilename, uploadedBy, maxByte
   if (existing) return { asset: existing, created: false, fileIds: [] };
   const safeName = String(originalFilename || `reel.${detected.ext}`).replace(/[^a-zA-Z0-9._-]/g, '-').slice(-120).toLowerCase();
   const assetId = new mongoose.Types.ObjectId();
+  if (assetStorageProvider() === 'cloudinary') {
+    const uploaded = await uploadToCloudinary(buffer, { publicId: `blumaq/video/${checksum}`, resourceType: 'video', mimeType });
+    return { asset: { _id: assetId, fileId: new mongoose.Types.ObjectId(), storageProvider: 'cloudinary', cloudinaryPublicId: uploaded.public_id,
+      cloudinaryResourceType: 'video', cloudinaryUrl: uploaded.secure_url, filename: safeName || `reel.${detected.ext}`, originalFilename: String(originalFilename || safeName),
+      mimeType, size: buffer.length, width: uploaded.width, height: uploaded.height, durationSec: uploaded.duration, assetType: 'video', variants: [], alt: '', checksum,
+      visibility: 'public', status: 'active', uploadedBy: uploadedBy || 'staff', usage: [] }, created: true, fileIds: [] };
+  }
   const fileId = await uploadToGridFS(getBucket(), buffer, safeName, { assetId, checksum, contentType: mimeType, variant: 'original' });
   return { asset: { _id: assetId, fileId, filename: safeName || `reel.${detected.ext}`, originalFilename: String(originalFilename || safeName),
     mimeType, size: buffer.length, assetType: 'video', variants: [], alt: '', checksum, visibility: 'public', status: 'active',
     uploadedBy: uploadedBy || 'staff', usage: [] }, created: true, fileIds: [fileId] };
 }
 
-async function discardPreparedCategoryImage(prepared) {
-  if (!prepared?.created || !prepared.fileIds?.length) return;
-  const bucket = getBucket();
-  for (const fileId of prepared.fileIds) await deleteFromGridFS(bucket, fileId);
-}
+async function discardPreparedCategoryImage(prepared) { await cleanupPreparedAsset(prepared); }
 
 async function deleteFromGridFS(bucket, fileId) {
   try {
@@ -196,10 +276,22 @@ async function deleteFromGridFS(bucket, fileId) {
   }
 }
 
-async function generateVariants(buffer, checksum, bucket, assetId) {
+async function generateVariants(buffer, checksum, bucket, assetId, { publicId } = {}) {
   const variants = [];
   const createdFileIds = [];
   const meta = await sharp(buffer).metadata();
+  if (assetStorageProvider() === 'cloudinary') {
+    const uploaded = await uploadToCloudinary(buffer, { publicId, mimeType: `image/${meta.format || 'webp'}` });
+    const cloudVariants = [];
+    for (const [name, maxWidth] of Object.entries(VARIANT_WIDTHS)) {
+      if (meta.width && meta.width > maxWidth) {
+        const scale = maxWidth / meta.width;
+        cloudVariants.push({ name, fileId: new mongoose.Types.ObjectId(), width: maxWidth, height: Math.round(meta.height * scale), format: 'webp', cloudinaryUrl: cloudinaryVariantUrl(uploaded.secure_url, maxWidth) });
+      }
+    }
+    cloudVariants.push({ name: 'original', fileId: new mongoose.Types.ObjectId(), width: meta.width, height: meta.height, size: buffer.length, format: meta.format || 'unknown', cloudinaryUrl: uploaded.secure_url });
+    return { variants: cloudVariants, width: meta.width, height: meta.height, storageProvider: 'cloudinary', cloudinary: { publicId: uploaded.public_id, url: uploaded.secure_url } };
+  }
   try {
     for (const [name, maxWidth] of Object.entries(VARIANT_WIDTHS)) {
       if (meta.width && meta.width > maxWidth) {
@@ -236,7 +328,8 @@ async function uploadAsset({ buffer, originalFilename, mimeType, assetType, alt,
   }
 
   const checksum = computeChecksum(buffer);
-  const bucket = getBucket();
+  const provider = assetStorageProvider();
+  const bucket = provider === 'gridfs' ? getBucket() : null;
 
   const existing = await Asset.findOne({ checksum, assetType, status: 'active' });
   if (existing) {
@@ -252,27 +345,35 @@ async function uploadAsset({ buffer, originalFilename, mimeType, assetType, alt,
 
   let variants = [];
   let width, height;
+  let cloudinary;
 
   if (isImage) {
     await sharp(buffer).metadata();
-    const result = await generateVariants(buffer, checksum, bucket, assetId);
+    const result = await generateVariants(buffer, checksum, bucket, assetId, { publicId: `blumaq/${assetType}/${checksum}` });
     variants = result.variants;
     width = result.width;
     height = result.height;
+    cloudinary = result.cloudinary;
   }
 
   const mainFileId = isImage
     ? variants.find((v) => v.name === 'original').fileId
-    : await uploadToGridFS(bucket, buffer, sanitizedName, {
+    : provider === 'cloudinary'
+      ? new mongoose.Types.ObjectId()
+      : await uploadToGridFS(bucket, buffer, sanitizedName, {
         assetId,
         checksum,
         contentType: mimeType,
         variant: 'original',
       });
 
+  if (!isImage && provider === 'cloudinary') cloudinary = await uploadToCloudinary(buffer, { publicId: `blumaq/${assetType}/${checksum}`, resourceType: mimeType.startsWith('video/') ? 'video' : 'raw', mimeType });
+
   const asset = await Asset.create({
     _id: assetId,
     fileId: mainFileId,
+    storageProvider: provider,
+    ...(cloudinary ? { cloudinaryPublicId: cloudinary.public_id, cloudinaryResourceType: mimeType.startsWith('video/') ? 'video' : isImage ? 'image' : 'raw', cloudinaryUrl: cloudinary.secure_url } : {}),
     filename: sanitizedName,
     originalFilename,
     mimeType,
@@ -297,10 +398,22 @@ async function getAssetStream(assetId, variant) {
     throw new AppError('Asset not found', 404, 'NOT_FOUND');
   }
 
-  const bucket = getBucket();
   let fileId = asset.fileId;
   let contentType = asset.mimeType;
   let size = asset.size;
+
+  if (asset.storageProvider === 'cloudinary' && asset.cloudinaryUrl) {
+    let url = asset.cloudinaryUrl;
+    if (variant && asset.variants?.length) {
+      const selected = asset.variants.find((item) => item.name === variant);
+      if (selected?.cloudinaryUrl) { url = selected.cloudinaryUrl; contentType = selected.format === 'webp' ? 'image/webp' : contentType; size = selected.size || size; }
+    }
+    const response = await fetch(url);
+    if (!response.ok || !response.body) throw new AppError('Asset storage is temporarily unavailable', 502, 'ASSET_READ_ERROR');
+    return { stream: Readable.fromWeb(response.body), asset, contentType: response.headers.get('content-type') || contentType, size: Number(response.headers.get('content-length')) || size };
+  }
+
+  const bucket = getBucket();
 
   if (variant && asset.variants.length > 0) {
     const v = asset.variants.find((vi) => vi.name === variant);
@@ -319,6 +432,11 @@ async function getAssetRangeStream(assetId, start, end) {
   const asset = assetId && typeof assetId === 'object' && assetId._id ? assetId : await Asset.findById(assetId);
   if (!asset) throw new AppError('Asset not found', 404, 'NOT_FOUND');
 
+  if (asset.storageProvider === 'cloudinary' && asset.cloudinaryUrl) {
+    const response = await fetch(asset.cloudinaryUrl, { headers: { Range: `bytes=${start}-${end}` } });
+    if (response.status !== 206 || !response.body) throw new AppError('Asset storage could not serve the requested video range', 502, 'ASSET_READ_ERROR');
+    return { stream: Readable.fromWeb(response.body), asset, start, end, total: asset.size };
+  }
   const bucket = getBucket();
   const stream = bucket.openDownloadStream(asset.fileId, {
     start,
@@ -338,6 +456,11 @@ async function deleteAsset(assetId, { session } = {}) {
     throw new AppError('Asset is in use', 409, 'ASSET_IN_USE');
   }
 
+  if (asset.storageProvider === 'cloudinary') {
+    await deleteCloudinaryAsset(asset.cloudinaryPublicId, asset.cloudinaryResourceType || 'image');
+    await Asset.findByIdAndDelete(assetId, session ? { session } : undefined);
+    return { deleted: true };
+  }
   const bucket = getBucket();
 
   for (const v of asset.variants) {
@@ -369,6 +492,7 @@ module.exports = {
   prepareCategoryImage,
   prepareMediaImage,
   prepareMediaVideo,
+  cleanupPreparedAsset,
   discardPreparedCategoryImage,
   getAssetStream,
   getAssetRangeStream,

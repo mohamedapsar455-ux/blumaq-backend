@@ -12,6 +12,7 @@ const Wishlist = require('../models/Wishlist');
 const GuestWishlist = require('../models/GuestWishlist');
 const Order = require('../models/Order');
 const Payment = require('../models/Payment');
+const { repairLegacyPaymentProviderIndex } = require('../services/payment-index.service');
 const { AppError } = require('../utils/AppError');
 const Product = require('../models/Product');
 const { success, created, fail, paginated } = require('../utils/response');
@@ -25,26 +26,6 @@ const orderListQuery = z.object({ page: z.coerce.number().int().min(1).max(100_0
 const keyOf = (item) => [item.product, item.purity || '', item.colour || '', item.diamondQuality || '', item.size || ''].join('|');
 const customerPhone = z.string().trim().regex(/^\d{10}$/);
 const customerPan = z.string().trim().toUpperCase().regex(/^[A-Z]{5}\d{4}[A-Z]$/);
-
-// Older deployments accidentally created a unique index on `payments.provider`.
-// That index permits only one Razorpay payment in the entire collection. Remove
-// only that obsolete index; the intended provider/payment ID uniqueness remains.
-let paymentIndexRepair;
-async function repairLegacyPaymentProviderIndex() {
-  if (!paymentIndexRepair) {
-    paymentIndexRepair = (async () => {
-      const indexes = await Payment.collection.indexes();
-      const legacy = indexes.find((index) => index.unique
-        && Object.keys(index.key || {}).length === 1
-        && index.key.provider === 1);
-      if (legacy) await Payment.collection.dropIndex(legacy.name);
-    })().catch((error) => {
-      paymentIndexRepair = null;
-      throw error;
-    });
-  }
-  return paymentIndexRepair;
-}
 
 const karatOf = (value) => {
   const match = String(value || '').match(/(?:^|\D)(14|18|22|24)\s*(?:k|kt)?(?:\D|$)/i);

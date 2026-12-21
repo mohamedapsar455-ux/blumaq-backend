@@ -27,6 +27,10 @@ const envSchema = z.object({
   DEV_PREVIEW_DRAFTS: z.enum(['true', 'false']).default('false'),
   UPLOAD_MAX_IMAGE_MB: z.coerce.number().positive().default(5),
   UPLOAD_MAX_VIDEO_MB: z.coerce.number().positive().default(50),
+  ASSET_STORAGE_PROVIDER: z.enum(['gridfs', 'cloudinary']).default('gridfs'),
+  CLOUDINARY_CLOUD_NAME: z.string().trim().optional(),
+  CLOUDINARY_API_KEY: z.string().trim().optional(),
+  CLOUDINARY_API_SECRET: z.string().trim().optional(),
 }).transform((input) => {
   // Browsers send Origin without a path or trailing slash; store site URLs the same way.
   const values = {

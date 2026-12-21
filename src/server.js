@@ -7,6 +7,7 @@ const { logger } = require('./utils/logger');
 const { repriceFormulaProducts } = require('./services/product-pricing.service');
 const { importLegacyBlogs } = require('./services/legacy-blogs.service');
 const { applyProductNames } = require('./services/product-names.service');
+const { repairLegacyPaymentProviderIndex } = require('./services/payment-index.service');
 
 // Listing prices are stored on each product. Recalculate them from the formula when the server starts
 // (so a deploy with a pricing change takes effect at once) and every 15 minutes, which also picks up
@@ -35,6 +36,9 @@ async function start() {
     connectDB(env.MONGODB_URI, env.MONGODB_DB_NAME)
       .then(() => {
         logger.info('Database connection ready');
+        repairLegacyPaymentProviderIndex()
+          .then((changed) => { if (changed) logger.info('Repaired unique payments provider/payment ID index'); })
+          .catch((error) => logger.error({ err: error.message }, 'Repairing payment indexes failed'));
         repriceStoredPrices('startup');
         // Adds the previous website's blog posts once; posts already imported are skipped.
         importLegacyBlogs()

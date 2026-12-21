@@ -31,6 +31,7 @@ const variantSchema = new mongoose.Schema(
     height: Number,
     size: Number,
     format: String,
+    cloudinaryUrl: String,
   },
   { _id: false },
 );
@@ -47,6 +48,10 @@ const usageSchema = new mongoose.Schema(
 const assetSchema = new mongoose.Schema(
   {
     fileId: { type: mongoose.Schema.Types.ObjectId, required: true, unique: true },
+    storageProvider: { type: String, enum: ['gridfs', 'cloudinary'], default: 'gridfs' },
+    cloudinaryPublicId: String,
+    cloudinaryResourceType: { type: String, enum: ['image', 'video', 'raw'] },
+    cloudinaryUrl: String,
     filename: { type: String, required: true },
     originalFilename: { type: String },
     mimeType: { type: String, required: true },

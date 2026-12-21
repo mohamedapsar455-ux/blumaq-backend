@@ -86,10 +86,7 @@ function createRouter(env) {
       });
       return created(res, saved);
     } catch (err) {
-      if (prepared?.created && prepared.fileIds?.length) {
-        const bucket = assetService.getBucket();
-        await Promise.all(prepared.fileIds.map(async (id) => { try { await bucket.delete(id); } catch { /* best effort cleanup for an unreferenced failed upload */ } }));
-      }
+      if (prepared?.created) await assetService.cleanupPreparedAsset(prepared).catch(() => {});
       next(err);
     }
   });
@@ -181,7 +178,7 @@ function createRouter(env) {
       await upload.deleteOne();
       return created(res, asset);
     } catch (error) {
-      if (prepared?.created) await Promise.all(prepared.fileIds.map((fileId) => assetService.getBucket().delete(fileId).catch(() => {})));
+      if (prepared?.created) await assetService.cleanupPreparedAsset(prepared).catch(() => {});
       next(error);
     }
   });
