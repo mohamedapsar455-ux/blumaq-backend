@@ -26,6 +26,26 @@ const keyOf = (item) => [item.product, item.purity || '', item.colour || '', ite
 const customerPhone = z.string().trim().regex(/^\d{10}$/);
 const customerPan = z.string().trim().toUpperCase().regex(/^[A-Z]{5}\d{4}[A-Z]$/);
 
+// Older deployments accidentally created a unique index on `payments.provider`.
+// That index permits only one Razorpay payment in the entire collection. Remove
+// only that obsolete index; the intended provider/payment ID uniqueness remains.
+let paymentIndexRepair;
+async function repairLegacyPaymentProviderIndex() {
+  if (!paymentIndexRepair) {
+    paymentIndexRepair = (async () => {
+      const indexes = await Payment.collection.indexes();
+      const legacy = indexes.find((index) => index.unique
+        && Object.keys(index.key || {}).length === 1
+        && index.key.provider === 1);
+      if (legacy) await Payment.collection.dropIndex(legacy.name);
+    })().catch((error) => {
+      paymentIndexRepair = null;
+      throw error;
+    });
+  }
+  return paymentIndexRepair;
+}
+
 const karatOf = (value) => {
   const match = String(value || '').match(/(?:^|\D)(14|18|22|24)\s*(?:k|kt)?(?:\D|$)/i);
   return match ? Number(match[1]) : null;
@@ -402,6 +422,7 @@ function createRouter(env) {
   router.post('/payment/razorpay/order', async (req, res, next) => {
     try {
       if (!razorpayConfigured) return fail(res, 'Online payment is not configured. Please contact the store.', 503, 'PAYMENT_UNAVAILABLE');
+      await repairLegacyPaymentProviderIndex();
       const { idempotencyKey } = z.object({ idempotencyKey: z.string().regex(/^[A-Za-z0-9-]{16,80}$/) }).strict().parse(req.body);
       const order = await Order.findOne({ idempotencyKey }).select('_id orderNo totals.grandTotal paymentStatus paymentMethod').lean();
       if (!order) return fail(res, 'Order not found. Please place the order again.', 404, 'ORDER_NOT_FOUND');

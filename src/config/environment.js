@@ -17,6 +17,8 @@ const envSchema = z.object({
   GOOGLE_PLACE_ID: z.string().trim().optional(),
   RAZORPAY_KEY: z.string().trim().optional(),
   RAZORPAY_SECRET: z.string().trim().optional(),
+  RAZORPAY_KEY_ID: z.string().trim().optional(),
+  RAZORPAY_KEY_SECRET: z.string().trim().optional(),
   CORS_ORIGINS: z.string().default(''),
   // Express "trust proxy" value: 'true', 'false', a hop count, or a comma-separated subnet list.
   TRUST_PROXY: z.string().trim().default('true'),
@@ -31,6 +33,8 @@ const envSchema = z.object({
     ...input,
     USER_SITE_URL: new URL(input.USER_SITE_URL).origin,
     ADMIN_PANEL_URL: new URL(input.ADMIN_PANEL_URL).origin,
+    RAZORPAY_KEY: input.RAZORPAY_KEY || input.RAZORPAY_KEY_ID,
+    RAZORPAY_SECRET: input.RAZORPAY_SECRET || input.RAZORPAY_KEY_SECRET,
   };
   if (values.LOCAL_ADMIN_AUTH_BYPASS === 'true' && (values.NODE_ENV !== 'development' || process.env.VERCEL === '1')) {
     console.warn('LOCAL_ADMIN_AUTH_BYPASS ignored in %s mode', values.NODE_ENV);
