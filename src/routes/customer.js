@@ -31,8 +31,8 @@ const publicProduct = { status: 'published', isActive: true, archivedAt: null, v
 const addressSchema = z.object({
   label: z.string().trim().max(40).optional(),
   name: z.string().trim().min(1, 'Enter the recipient name').max(120),
-  // Digits, spaces, + and - only; 10 to 15 digits (an Indian mobile, optionally with +91).
-  phone: z.string().trim().max(30).regex(/^\+?[\d\s-]+$/, 'Enter a valid phone number').refine((value) => { const digits = value.replace(/\D/g, '').length; return digits >= 10 && digits <= 15; }, 'Enter a valid phone number'),
+  // Customer phone fields use one 10-digit Indian mobile number without a country prefix.
+  phone: z.string().trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
   line1: z.string().trim().min(1, 'Enter the address').max(200),
   line2: z.string().trim().max(200).optional(),
   city: z.string().trim().min(1, 'Enter the city').max(100),
