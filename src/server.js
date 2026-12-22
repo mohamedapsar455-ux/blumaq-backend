@@ -8,6 +8,7 @@ const { repriceFormulaProducts } = require('./services/product-pricing.service')
 const { importLegacyBlogs } = require('./services/legacy-blogs.service');
 const { applyProductNames } = require('./services/product-names.service');
 const { repairLegacyPaymentProviderIndex } = require('./services/payment-index.service');
+const { mailMode, verifySmtp } = require('./services/mailer.service');
 
 // Listing prices are stored on each product. Recalculate them from the formula when the server starts
 // (so a deploy with a pricing change takes effect at once) and every 15 minutes, which also picks up
@@ -31,6 +32,15 @@ async function start() {
   app.listen(env.PORT, '0.0.0.0', () => {
     logger.info(`Blumaq Diamonds API listening on port ${env.PORT} [${env.NODE_ENV}]`);
   });
+
+  // One mail check at start-up (sends nothing), so the runtime log says whether email can work on this host.
+  const mode = mailMode(env);
+  if (mode === 'none') logger.warn('Email is not configured: set BREVO_API_KEY (or SMTP_HOST, SMTP_USER, SMTP_PASS)');
+  else if (env.NODE_ENV !== 'test') {
+    verifySmtp(env)
+      .then(() => logger.info({ mode }, 'Email check OK: the mail provider accepted the credentials'))
+      .catch((error) => logger.error({ mode, reason: error.message, ...(error.smtpText ? { providerReply: error.smtpText } : {}) }, 'Email check failed'));
+  }
 
   const connectWithRetry = () => {
     connectDB(env.MONGODB_URI, env.MONGODB_DB_NAME)
