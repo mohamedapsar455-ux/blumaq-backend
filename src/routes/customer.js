@@ -638,10 +638,35 @@ function createRouter(env) {
   const razorpayFetch = (path, options = {}) => (env.razorpayFetch || fetch)(`https://api.razorpay.com/v1${path}`, { ...options, headers: { Authorization: razorpayAuth(), ...(options.headers || {}) } });
   // The order (saved before payment) is addressed by its idempotency key, a random value only the checkout browser holds.
   const checkoutKey = z.string().regex(/^[A-Za-z0-9-]{16,80}$/);
+  // Empties the carts the paid products came from: the customer's account cart and this browser's guest cart.
   async function clearPaidCart(req, order) {
-    if (order.user) await Cart.updateOne({ user: order.user }, { $set: { items: [] } });
-    else if (/^[a-f\d]{64}$/i.test(req.cookies?.cart_guest || '')) await Cart.updateOne({ guestId: req.cookies.cart_guest }, { $set: { items: [] } });
+    const owners = [];
+    if (order.user) owners.push({ user: order.user });
+    if (/^[a-f\d]{64}$/i.test(req?.cookies?.cart_guest || '')) owners.push({ guestId: req.cookies.cart_guest });
+    if (owners.length) await Cart.updateMany({ $or: owners }, { $set: { items: [] } });
   }
+
+  // The checkout asks this after Razorpay returns (including after a page reload or redirect), so a paid order
+  // always empties the cart. Read-only towards the customer: it never marks an order failed or cancelled.
+  router.post('/payment/razorpay/status', async (req, res, next) => {
+    try {
+      const { idempotencyKey } = z.object({ idempotencyKey: checkoutKey }).strip().parse(req.body);
+      const order = await Order.findOne({ idempotencyKey }).select('_id orderNo user paymentStatus totals.grandTotal').lean();
+      if (!order) return fail(res, 'Order not found.', 404, 'ORDER_NOT_FOUND');
+      const reply = (paymentStatus) => success(res, { orderNo: order.orderNo, paymentStatus, totalPaise: order.totals?.grandTotal });
+      if (order.paymentStatus === 'paid') { await clearPaidCart(req, order); return reply('paid'); }
+      if (FINAL_PAYMENT.includes(order.paymentStatus) || !razorpayConfigured) return reply(order.paymentStatus);
+      const payment = await Payment.findOne({ order: order._id, provider: 'razorpay', providerOrderId: { $exists: true } }).sort({ createdAt: -1 }).lean();
+      if (!payment?.providerOrderId) return reply(order.paymentStatus);
+      const response = await razorpayFetch(`/orders/${encodeURIComponent(payment.providerOrderId)}/payments`);
+      if (!response.ok) return reply(order.paymentStatus);
+      const captured = ((await response.json())?.items || []).find((attempt) => attempt.status === 'captured' && attempt.amount === payment.amountPaise);
+      if (!captured) return reply(order.paymentStatus);
+      await markOrderPaid(env, { orderId: order._id, payment, providerPaymentId: captured.id, source: 'checkout' });
+      await clearPaidCart(req, order);
+      return reply('paid');
+    } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment status request.', 400, 'VALIDATION_ERROR'); next(error); }
+  });
 
   router.post('/payment/razorpay/order', async (req, res, next) => {
     try {
@@ -753,6 +778,9 @@ function createRouter(env) {
           return success(res, { ignored: true });
         }
         await markOrderPaid(env, { orderId: payment.order, payment, providerPaymentId: entity.id, source: 'webhook' });
+        // The webhook has no customer cookie; empty the signed-in customer's account cart.
+        const paidOrder = await Order.findById(payment.order).select('user').lean();
+        if (paidOrder?.user) await clearPaidCart(null, paidOrder);
       } else if (event.event === 'payment.failed') {
         await markOrderPaymentUnsuccessful({ orderId: payment.order, payment, status: 'failed', reason: entity.error_description || entity.error_reason });
       }

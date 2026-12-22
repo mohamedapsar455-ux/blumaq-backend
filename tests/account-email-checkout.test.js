@@ -320,6 +320,28 @@ describe('order saved before payment and payment status', () => {
     expect(payments[0]).toMatchObject({ status: 'paid', providerPaymentId: 'pay_1' });
   });
 
+  it('reports payment status after a return from checkout and empties the paid cart', async () => {
+    const loaded = await request(app).get('/api/customer/cart').set('Origin', SITE);
+    const guest = loaded.headers['set-cookie'].find((cookie) => cookie.startsWith('cart_guest=')).split(';')[0];
+    expect((await request(app).put('/api/customer/cart').set('Origin', SITE).set('Cookie', guest).send({ items: [{ product: productId, purity: '18 KT', qty: 2 }] })).status).toBe(200);
+    const idempotencyKey = key();
+    await post('/api/customer/order-enquiry', { ...checkout(), idempotencyKey }, guest);
+    const { razorpayOrderId, amountPaise } = (await post('/api/customer/payment/razorpay/order', { idempotencyKey }, guest)).body.data;
+
+    // No attempt yet: the order stays pending and the check never marks it cancelled.
+    const waiting = await post('/api/customer/payment/razorpay/status', { idempotencyKey }, guest);
+    expect(waiting.body.data.paymentStatus).toBe('pending');
+    expect((await mongoose.model('Order').findOne({ idempotencyKey }).lean()).paymentStatus).toBe('pending');
+
+    rzp.orderPayments[razorpayOrderId] = [{ id: 'pay_s', status: 'captured', amount: amountPaise }];
+    const paid = await post('/api/customer/payment/razorpay/status', { idempotencyKey }, guest);
+    expect(paid.body.data.paymentStatus).toBe('paid');
+    expect((await mongoose.model('Order').findOne({ idempotencyKey }).lean()).paymentStatus).toBe('paid');
+    const cart = await request(app).get('/api/customer/cart').set('Origin', SITE).set('Cookie', guest);
+    expect(cart.body.data.items).toEqual([]);
+    expect((await post('/api/customer/payment/razorpay/status', { idempotencyKey: key() })).status).toBe(404);
+  });
+
   it('marks a provider-confirmed failed attempt as failed', async () => {
     const idempotencyKey = key();
     await post('/api/customer/order-enquiry', { ...checkout(), idempotencyKey });
