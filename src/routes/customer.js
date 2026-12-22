@@ -731,7 +731,10 @@ function createRouter(env) {
       const input = z.object({ idempotencyKey: checkoutKey, razorpay_order_id: z.string().min(1).max(100).optional(), reason: z.enum(['cancelled', 'failed']) }).strip().parse(req.body);
       const order = await Order.findOne({ idempotencyKey: input.idempotencyKey }).select('_id orderNo user paymentStatus').lean();
       if (!order) return fail(res, 'Order not found.', 404, 'ORDER_NOT_FOUND');
-      if (FINAL_PAYMENT.includes(order.paymentStatus)) return success(res, { orderNo: order.orderNo, paymentStatus: order.paymentStatus });
+      if (FINAL_PAYMENT.includes(order.paymentStatus)) {
+        if (order.paymentStatus === 'paid') await clearOrderCart(req, order);
+        return success(res, { orderNo: order.orderNo, paymentStatus: order.paymentStatus });
+      }
       const payment = await Payment.findOne({ order: order._id, provider: 'razorpay', ...(input.razorpay_order_id ? { providerOrderId: input.razorpay_order_id } : {}) }).sort({ createdAt: -1 }).lean();
       if (!payment?.providerOrderId) return fail(res, 'Payment does not match this order.', 400, 'PAYMENT_MISMATCH');
       const response = await razorpayFetch(`/orders/${encodeURIComponent(payment.providerOrderId)}/payments`);
