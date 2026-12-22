@@ -1,6 +1,7 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const crypto = require('node:crypto');
+const { isValidIndianMobile } = require('../utils/phone');
 const rateLimit = require('express-rate-limit');
 const { z } = require('zod');
 const Enquiry = require('../models/Enquiry');
@@ -205,7 +206,7 @@ function createPublicRouter(env) {
   const submitLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 8, standardHeaders: true, legacyHeaders: false, message: { success: false, error: { code: 'RATE_LIMITED', message: 'Too many enquiries. Please try again later.' } } });
   const contactSchema = z.object({
     name: z.string().trim().min(1).max(120),
-    phone: z.string().trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
+    phone: z.string().trim().refine(isValidIndianMobile, 'Enter a valid 10-digit Indian mobile number'),
     email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()),
     location: z.string().trim().min(1).max(120),
     message: z.string().trim().max(2000).optional().default(''),
@@ -220,7 +221,7 @@ function createPublicRouter(env) {
   }).strict();
   const appointmentSchema = z.object({
     name: z.string().trim().min(1).max(120),
-    phone: z.string().trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
+    phone: z.string().trim().refine(isValidIndianMobile, 'Enter a valid 10-digit Indian mobile number'),
     email: z.string().trim().email().max(254).transform((value) => value.toLowerCase()).optional(),
     mode: z.enum(['in_store', 'virtual']),
     channel: z.enum(['WhatsApp video', 'Google Meet']).optional(),

@@ -26,13 +26,14 @@ const { notifyPasswordChanged } = require('../services/customer-notifications.se
 const { markOrderPaid, markOrderPaymentUnsuccessful, FINAL_PAYMENT } = require('../services/order-payment.service');
 const { createPublicRouter: createEnquirySubmitRouter } = require('./phase5-enquiries');
 const { logger } = require('../utils/logger');
+const { isValidIndianMobile } = require('../utils/phone');
 
 const publicProduct = { status: 'published', isActive: true, archivedAt: null, verification: 'verified', priceVerification: 'verified', pricePaise: { $gt: 0 } };
 const addressSchema = z.object({
   label: z.string().trim().max(40).optional(),
   name: z.string().trim().min(1, 'Enter the recipient name').max(120),
   // Customer phone fields use one 10-digit Indian mobile number without a country prefix.
-  phone: z.string().trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
+  phone: z.string().trim().refine(isValidIndianMobile, 'Enter a valid 10-digit Indian mobile number'),
   line1: z.string().trim().min(1, 'Enter the address').max(200),
   line2: z.string().trim().max(200).optional(),
   city: z.string().trim().min(1, 'Enter the city').max(100),
@@ -44,7 +45,7 @@ const addressSchema = z.object({
 const cartItemSchema = z.object({ product: z.string().regex(/^[a-f\d]{24}$/i), purity: z.string().max(30).optional(), colour: z.string().max(30).optional(), diamondQuality: z.string().max(30).optional(), size: z.string().max(30).optional(), qty: z.number().int().min(1).max(5) }).strict();
 const orderListQuery = z.object({ page: z.coerce.number().int().min(1).max(100_000).default(1), limit: z.coerce.number().int().min(1).max(50).default(10) }).strict();
 const keyOf = (item) => [item.product, item.purity || '', item.colour || '', item.diamondQuality || '', item.size || ''].join('|');
-const customerPhone = z.string().trim().regex(/^[6-9]\d{9}$/);
+const customerPhone = z.string().trim().refine(isValidIndianMobile, 'Enter a valid 10-digit Indian mobile number');
 // PAN: 5 letters, 4 digits, 1 letter. Spaces are removed and letters upper-cased before checking (same rule as the sign-up form).
 const normalizePan = (value) => String(value ?? '').replace(/\s+/g, '').toUpperCase();
 const customerPan = z.string({ error: 'PAN is required' }).transform(normalizePan).pipe(z.string().min(1, 'PAN is required').regex(/^[A-Z]{5}\d{4}[A-Z]$/, 'Enter a valid 10-character PAN, for example ABCDE1234F'));
@@ -179,7 +180,7 @@ function createRouter(env) {
       const input = z.object({
         name: z.string({ error: 'Enter your name' }).trim().min(1, 'Enter your name').max(120),
         email: z.string({ error: 'Enter a valid email address' }).trim().email('Enter a valid email address').max(200).transform((v) => v.toLowerCase()),
-        phone: z.string({ error: 'Enter a valid 10-digit Indian mobile number' }).trim().regex(/^[6-9]\d{9}$/, 'Enter a valid 10-digit Indian mobile number'),
+        phone: z.string({ error: 'Enter a valid 10-digit Indian mobile number' }).trim().refine(isValidIndianMobile, 'Enter a valid 10-digit Indian mobile number'),
         pan: customerPan,
         password: z.string({ error: 'Password must be at least 8 characters' }).min(8, 'Password must be at least 8 characters').max(200),
       }).strict().parse(req.body);
