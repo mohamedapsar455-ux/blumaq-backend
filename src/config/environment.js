@@ -12,6 +12,8 @@ const envSchema = z.object({
   CSRF_SECRET: z.string().min(32),
   CREDENTIAL_ENCRYPTION_KEY: z.string().min(32).optional(),
   USER_SITE_URL: z.string().url().default('http://localhost:5173'),
+  // Brevo HTTP API key (xkeysib-...). When set, email goes over HTTPS instead of SMTP.
+  BREVO_API_KEY: z.string().trim().optional(),
   SMTP_HOST: z.string().trim().optional(),
   SMTP_PORT: z.coerce.number().int().positive().default(465),
   // true = TLS from connect (Gmail port 465); false = STARTTLS (port 587). Unset: true only for port 465.

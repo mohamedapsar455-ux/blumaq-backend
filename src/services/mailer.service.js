@@ -160,17 +160,66 @@ async function sendViaSmtp(env, message, { verifyOnly = false } = {}) {
   }
 }
 
+// Brevo's HTTP API (https, port 443). Use it where the host blocks outgoing SMTP ports (25, 465, 587).
+const BREVO_API = 'https://api.brevo.com/v3';
+
+function brevoConfigured(env) {
+  return Boolean(String(env?.BREVO_API_KEY || '').trim());
+}
+
+async function brevoRequest(env, path, options = {}) {
+  let response;
+  try {
+    response = await fetch(`${BREVO_API}${path}`, {
+      ...options,
+      headers: { accept: 'application/json', 'content-type': 'application/json', 'api-key': String(env.BREVO_API_KEY).trim() },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (cause) {
+    throw new Error(`Brevo API unreachable: ${cause?.name === 'TimeoutError' ? 'timed out' : cause?.message || 'network error'}`);
+  }
+  if (response.ok) return response;
+  const body = await response.json().catch(() => ({}));
+  const error = new Error(`Brevo API request failed (${response.status})`);
+  // Same fields as SMTP errors so the logs show Brevo's reason (e.g. "Key not found", "unrecognised IP address").
+  error.smtpCode = String(response.status);
+  error.smtpText = String(body.message || body.code || '').slice(0, 160);
+  throw error;
+}
+
+async function sendViaBrevoApi(env, message) {
+  const { fromAddress, fromName } = smtpSettings(env);
+  if (!fromAddress) throw new Error('SMTP_FROM must be set to a sender verified in Brevo');
+  await brevoRequest(env, '/smtp/email', {
+    method: 'POST',
+    body: JSON.stringify({
+      sender: { name: fromName, email: fromAddress },
+      to: [{ email: cleanAddress(message.to) }],
+      subject: String(message.subject).replace(/[\r\n]+/g, ' '),
+      textContent: message.text,
+      ...(message.html ? { htmlContent: message.html } : {}),
+    }),
+  });
+}
+
 // Tests (and any future provider) can pass env.mailTransport = { send(message) } instead of SMTP.
 function transportFor(env) {
   if (env?.mailTransport && typeof env.mailTransport.send === 'function') return env.mailTransport;
+  if (brevoConfigured(env)) return { send: (message) => sendViaBrevoApi(env, message) };
   if (configured(env)) return { send: (message) => sendViaSmtp(env, message) };
   return null;
 }
 
-// Checks the SMTP settings by logging in; sends no email. Throws with the failing step and SMTP code.
+// Checks the mail settings without sending: Brevo API key (reads the account) or SMTP login.
 async function verifySmtp(env) {
-  if (!configured(env)) throw new Error('SMTP_HOST, SMTP_USER and SMTP_PASS must be set');
+  if (brevoConfigured(env)) { await brevoRequest(env, '/account'); return; }
+  if (!configured(env)) throw new Error('Set BREVO_API_KEY, or SMTP_HOST, SMTP_USER and SMTP_PASS');
   await sendViaSmtp(env, null, { verifyOnly: true });
+}
+
+function mailMode(env) {
+  if (brevoConfigured(env)) return 'brevo-api';
+  return configured(env) ? 'smtp' : 'none';
 }
 
 function mailAvailable(env) {
@@ -188,4 +237,4 @@ async function sendMail(env, message) {
   await transport.send({ to: cleanAddress(message.to), subject: message.subject, text: message.text, html: message.html });
 }
 
-module.exports = { configured, mailAvailable, sendMail, verifySmtp, buildMessage, smtpSettings, isGmailHost, encodeHeader };
+module.exports = { configured, mailAvailable, mailMode, sendMail, verifySmtp, buildMessage, smtpSettings, isGmailHost, encodeHeader };

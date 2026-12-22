@@ -3,14 +3,15 @@
 //   npm run mail:check -- --to you@example.com -> also sends one test email to that address
 // Prints the host, port and mode only; never the password.
 require('dotenv').config();
-const { verifySmtp, sendMail, smtpSettings } = require('../src/services/mailer.service');
+const { verifySmtp, sendMail, smtpSettings, mailMode } = require('../src/services/mailer.service');
 
 async function main() {
   const env = process.env;
   const settings = smtpSettings(env);
-  console.log(`SMTP ${settings.host}:${settings.port} (${settings.secure ? 'TLS on connect' : 'STARTTLS'}) as ${settings.user}, from ${settings.fromAddress}`);
+  if (mailMode(env) === 'brevo-api') console.log(`Brevo HTTP API (port 443), from ${settings.fromAddress}`);
+  else console.log(`SMTP ${settings.host}:${settings.port} (${settings.secure ? 'TLS on connect' : 'STARTTLS'}) as ${settings.user}, from ${settings.fromAddress}`);
   await verifySmtp(env);
-  console.log('Login OK: the SMTP server accepted these credentials.');
+  console.log('Login OK: the mail provider accepted these credentials.');
   const toIndex = process.argv.indexOf('--to');
   const to = toIndex > -1 ? process.argv[toIndex + 1] : '';
   if (!to) return;

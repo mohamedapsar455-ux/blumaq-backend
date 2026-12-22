@@ -211,6 +211,7 @@ function createRouter(env) {
       // Send in the background so known and unknown emails take the same time to answer. On failure the unusable
       // reset is withdrawn and only the SMTP reason is logged; the customer can request again.
       sendMail(env, { to: user.email, ...emailTemplates.passwordReset({ name: user.name, code, resetUrl, minutes: RESET_MINUTES }) })
+        .then(() => logger.info({ event: 'account.password_reset', user: String(user._id) }, 'password reset email accepted by the mail provider'))
         .catch(async (error) => {
           logger.error({ event: 'account.password_reset', user: String(user._id), reason: error.smtpCode ? `SMTP ${error.smtpCode}` : error.message, ...(error.smtpText ? { smtpReply: error.smtpText } : {}) }, 'customer email failed');
           await User.updateOne({ _id: user._id, passwordResetCodeHash: codeHash }, { $unset: clearReset }).catch(() => {});
