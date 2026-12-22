@@ -19,7 +19,7 @@ async function deliver(env, event, to, message, context = {}) {
     logger.info({ event, ...context }, 'customer email sent');
     return true;
   } catch (error) {
-    logger.warn({ event, ...context, reason: error.smtpCode ? `SMTP ${error.smtpCode}` : error.message }, 'customer email failed');
+    logger.warn({ event, ...context, reason: error.smtpCode ? `SMTP ${error.smtpCode}` : error.message, ...(error.smtpText ? { smtpReply: error.smtpText } : {}) }, 'customer email failed');
     return false;
   }
 }
