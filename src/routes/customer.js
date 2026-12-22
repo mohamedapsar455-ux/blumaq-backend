@@ -639,8 +639,8 @@ function createRouter(env) {
   const razorpayFetch = (path, options = {}) => (env.razorpayFetch || fetch)(`https://api.razorpay.com/v1${path}`, { ...options, headers: { Authorization: razorpayAuth(), ...(options.headers || {}) } });
   // The order (saved before payment) is addressed by its idempotency key, a random value only the checkout browser holds.
   const checkoutKey = z.string().regex(/^[A-Za-z0-9-]{16,80}$/);
-  // Empties the carts the paid products came from: the customer's account cart and this browser's guest cart.
-  async function clearPaidCart(req, order) {
+  // Empties the carts used for a completed checkout: the customer's account cart and this browser's guest cart.
+  async function clearOrderCart(req, order) {
     const owners = [];
     if (order.user) owners.push({ user: order.user });
     if (/^[a-f\d]{64}$/i.test(req?.cookies?.cart_guest || '')) owners.push({ guestId: req.cookies.cart_guest });
@@ -655,7 +655,7 @@ function createRouter(env) {
       const order = await Order.findOne({ idempotencyKey }).select('_id orderNo user paymentStatus totals.grandTotal').lean();
       if (!order) return fail(res, 'Order not found.', 404, 'ORDER_NOT_FOUND');
       const reply = (paymentStatus) => success(res, { orderNo: order.orderNo, paymentStatus, totalPaise: order.totals?.grandTotal });
-      if (order.paymentStatus === 'paid') { await clearPaidCart(req, order); return reply('paid'); }
+      if (order.paymentStatus === 'paid') { await clearOrderCart(req, order); return reply('paid'); }
       if (FINAL_PAYMENT.includes(order.paymentStatus) || !razorpayConfigured) return reply(order.paymentStatus);
       const payment = await Payment.findOne({ order: order._id, provider: 'razorpay', providerOrderId: { $exists: true } }).sort({ createdAt: -1 }).lean();
       if (!payment?.providerOrderId) return reply(order.paymentStatus);
@@ -664,7 +664,7 @@ function createRouter(env) {
       const captured = ((await response.json())?.items || []).find((attempt) => attempt.status === 'captured' && attempt.amount === payment.amountPaise);
       if (!captured) return reply(order.paymentStatus);
       await markOrderPaid(env, { orderId: order._id, payment, providerPaymentId: captured.id, source: 'checkout' });
-      await clearPaidCart(req, order);
+      await clearOrderCart(req, order);
       return reply('paid');
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment status request.', 400, 'VALIDATION_ERROR'); next(error); }
   });
@@ -710,7 +710,7 @@ function createRouter(env) {
       const expected = crypto.createHmac('sha256', env.RAZORPAY_SECRET).update(`${input.razorpay_order_id}|${input.razorpay_payment_id}`).digest();
       const provided = Buffer.from(input.razorpay_signature, 'hex');
       if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) return fail(res, 'Payment verification failed.', 400, 'PAYMENT_SIGNATURE_INVALID');
-      if (order.paymentStatus === 'paid') { await clearPaidCart(req, order); return success(res, { orderNo: order.orderNo, paymentStatus: 'paid' }); }
+      if (order.paymentStatus === 'paid') { await clearOrderCart(req, order); return success(res, { orderNo: order.orderNo, paymentStatus: 'paid' }); }
       const providerResponse = await razorpayFetch(`/payments/${encodeURIComponent(input.razorpay_payment_id)}`);
       if (!providerResponse.ok) throw new AppError('Payment status could not be confirmed. Please contact the store before retrying.', 502, 'PAYMENT_STATUS_UNAVAILABLE');
       const providerPayment = await providerResponse.json();
@@ -718,7 +718,7 @@ function createRouter(env) {
         return fail(res, 'Razorpay has not confirmed a captured payment for this order.', 409, 'PAYMENT_NOT_CAPTURED');
       }
       await markOrderPaid(env, { orderId: order._id, payment, providerPaymentId: input.razorpay_payment_id, source: 'checkout' });
-      await clearPaidCart(req, order);
+      await clearOrderCart(req, order);
       return success(res, { orderNo: order.orderNo, paymentStatus: 'paid' });
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment verification details.', 400, 'VALIDATION_ERROR'); next(error); }
   });
@@ -740,12 +740,13 @@ function createRouter(env) {
       const captured = attempts.find((attempt) => attempt.status === 'captured' && attempt.amount === payment.amountPaise);
       if (captured) {
         await markOrderPaid(env, { orderId: order._id, payment, providerPaymentId: captured.id, source: 'checkout' });
-        await clearPaidCart(req, order);
+        await clearOrderCart(req, order);
         return success(res, { orderNo: order.orderNo, paymentStatus: 'paid' });
       }
       const failedAttempt = attempts.find((attempt) => attempt.status === 'failed');
       const status = failedAttempt ? 'failed' : 'cancelled';
       await markOrderPaymentUnsuccessful({ orderId: order._id, payment, status, reason: failedAttempt?.error_description || failedAttempt?.error_reason });
+      await clearOrderCart(req, order);
       return success(res, { orderNo: order.orderNo, paymentStatus: status });
     } catch (error) { if (error instanceof z.ZodError) return fail(res, 'Invalid payment status report.', 400, 'VALIDATION_ERROR'); next(error); }
   });
@@ -781,7 +782,7 @@ function createRouter(env) {
         await markOrderPaid(env, { orderId: payment.order, payment, providerPaymentId: entity.id, source: 'webhook' });
         // The webhook has no customer cookie; empty the signed-in customer's account cart.
         const paidOrder = await Order.findById(payment.order).select('user').lean();
-        if (paidOrder?.user) await clearPaidCart(null, paidOrder);
+        if (paidOrder?.user) await clearOrderCart(null, paidOrder);
       } else if (event.event === 'payment.failed') {
         await markOrderPaymentUnsuccessful({ orderId: payment.order, payment, status: 'failed', reason: entity.error_description || entity.error_reason });
       }
