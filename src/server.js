@@ -1,4 +1,7 @@
 require('dotenv').config();
+// Outgoing connections (Brevo email, Razorpay, Cloudinary) use IPv4 first. Hostinger's IPv6 source address can
+// change, and Brevo blocks each new IP until it is authorized; the IPv4 address (authorized in Brevo) is fixed.
+require('node:dns').setDefaultResultOrder(process.env.DNS_RESULT_ORDER === 'verbatim' ? 'verbatim' : 'ipv4first');
 
 const { loadEnv } = require('./config/environment');
 const { connectDB } = require('./config/database');
