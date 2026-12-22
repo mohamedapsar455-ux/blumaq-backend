@@ -58,6 +58,7 @@ beforeAll(async () => {
   app.use('/api/customer', customerRouter(env));
   app.use('/api/admin/auth', authRouter(env));
   app.use('/api/admin/commerce', commerceRouter(env));
+  app.use('/api/settings', require('../src/routes/settings').createRouter(env));
 
   const inserted = await mongoose.connection.collection('products').insertOne({
     sku: 'SYN-PEND-1', name: 'Synthetic Pendant', slug: 'syn-pend-1', status: 'published', isActive: true, archivedAt: null,
@@ -379,5 +380,28 @@ describe('order saved before payment and payment status', () => {
     mail.fail = true;
     const shipment = await request(app).put(`/api/admin/commerce/orders/${order._id}/shipment`).set('Cookie', cookie).set('X-CSRF-Token', token).send({ carrier: 'Synthetic Courier', trackingNo: 'TRK123', __v: status.body.data.__v });
     expect(shipment.status).toBe(200);
+  });
+});
+
+describe('admin email test', () => {
+  it("sends a test email and shows the provider's error and the customer account state", async () => {
+    const csrf = await request(app).get('/api/admin/auth/csrf/session').set('Cookie', adminCookie);
+    const token = csrf.body.data.csrfToken;
+    const cookie = `${adminCookie.split('; ').filter((part) => !part.startsWith('csrf_token=')).join('; ')}; csrf_token=${token}`;
+    const send = (to) => request(app).post('/api/settings/admin/system/test-email').set('Origin', SITE).set('Cookie', cookie).set('X-CSRF-Token', token).send({ to });
+
+    mail.fail = false;
+    const ok = await send('Reset@Example.test');
+    expect(ok.status).toBe(200);
+    expect(ok.body.data).toMatchObject({ sent: true, customerAccount: 'active' });
+    expect(sent.at(-1)).toMatchObject({ to: 'reset@example.test', subject: 'Blumaq Diamonds email test' });
+
+    mail.fail = true;
+    const failed = await send('nobody@example.test');
+    expect(failed.body.data).toMatchObject({ sent: false, customerAccount: 'none', providerCode: '535' });
+    mail.fail = false;
+
+    expect((await send('not-an-email')).status).toBe(400);
+    expect((await request(app).post('/api/settings/admin/system/test-email').set('Origin', SITE).send({ to: 'a@example.test' })).status).toBe(401);
   });
 });

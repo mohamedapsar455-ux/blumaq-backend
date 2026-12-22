@@ -6,6 +6,8 @@ const SystemSettings = require('../models/SystemSettings');
 const SocialMediaLink = require('../models/SocialMediaLink');
 const MetalRate = require('../models/MetalRate');
 const IntegrationConfig = require('../models/IntegrationConfig');
+const User = require('../models/User');
+const { mailMode, sendMail, smtpSettings } = require('../services/mailer.service');
 const { requireStaff, requirePermission } = require('../middleware/auth');
 const { createCsrf } = require('../middleware/csrf');
 const { withAuditedMutation } = require('../services/audit.service');
@@ -176,6 +178,33 @@ function createRouter(env) {
       });
     } catch (error) {
       if (error instanceof z.ZodError) return fail(res, 'Invalid environment status query', 400, 'VALIDATION_ERROR');
+      next(error);
+    }
+  });
+
+  // Sends one test email and returns the mail provider's answer, so staff can see why email is not arriving
+  // without server logs. Also says whether that address has a customer account (password reset needs one).
+  router.post('/admin/system/test-email', staffAuth, requirePermission('system.environment_view'), csrf.session, async (req, res, next) => {
+    try {
+      const { to } = z.object({ to: z.string().trim().toLowerCase().email().max(254) }).strict().parse(req.body);
+      const mode = mailMode(env);
+      const from = smtpSettings(env).fromAddress || '';
+      const customer = await User.findOne({ email: to }).select('status').lean();
+      const customerAccount = customer ? (customer.status === 'active' ? 'active' : `exists (${customer.status})`) : 'none';
+      if (mode === 'none') return success(res, { sent: false, mode, from, customerAccount, error: 'Email is not configured on the server (BREVO_API_KEY or SMTP settings are missing).' });
+      try {
+        await sendMail(env, {
+          to,
+          subject: 'Blumaq Diamonds email test',
+          text: 'This is a test email from the Blumaq Diamonds admin panel. Email sending is working.',
+          html: '<p>This is a test email from the Blumaq Diamonds admin panel.</p><p>Email sending is working.</p>',
+        });
+        return success(res, { sent: true, mode, from, customerAccount });
+      } catch (error) {
+        return success(res, { sent: false, mode, from, customerAccount, error: error.message, providerCode: error.smtpCode || null, providerReply: error.smtpText || null });
+      }
+    } catch (error) {
+      if (error instanceof z.ZodError) return fail(res, 'Enter a valid email address', 400, 'VALIDATION_ERROR');
       next(error);
     }
   });

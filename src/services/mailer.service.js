@@ -218,6 +218,7 @@ async function verifySmtp(env) {
 }
 
 function mailMode(env) {
+  if (env?.mailTransport && typeof env.mailTransport.send === 'function') return 'custom';
   if (brevoConfigured(env)) return 'brevo-api';
   return configured(env) ? 'smtp' : 'none';
 }
