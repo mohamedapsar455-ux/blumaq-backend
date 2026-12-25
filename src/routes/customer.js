@@ -519,6 +519,7 @@ function createRouter(env) {
       phone: customerPhone,
       email: z.string().trim().email().max(200).transform((value) => value.toLowerCase()),
     }).strict(),
+    pan: customerPan.optional(),
     storePickup: z.boolean().default(false),
     // Signed-in customers may pick one of their saved addresses; the server copies it from their account.
     addressId: z.string().regex(objectIdPattern).optional(),
@@ -565,6 +566,7 @@ function createRouter(env) {
     try {
       const input = orderEnquirySchema.parse(req.body);
       const owner = await resolveLiveCustomerOwner(req);
+      if (!owner && !input.pan) return fail(res, 'PAN is required for guest checkout', 400, 'VALIDATION_ERROR');
       const shipping = await checkoutAddress(input, owner);
       if (shipping.error) return fail(res, ...shipping.error);
       const { contact } = input;
@@ -579,7 +581,7 @@ function createRouter(env) {
         }
         const gift = input.giftMessage?.to || input.giftMessage?.message ? input.giftMessage : undefined;
         await Order.updateOne({ _id: existing._id, paymentStatus: { $nin: FINAL_PAYMENT } }, {
-          $set: { customerSnapshot: { name: contact.name, email: contact.email, phone: contact.phone }, storePickup: input.storePickup, shippingAddress: shipping.address, giftMessage: gift, ...(owner && !existing.user ? { user: owner.user } : {}) },
+          $set: { customerSnapshot: { name: contact.name, email: contact.email, phone: contact.phone }, storePickup: input.storePickup, shippingAddress: shipping.address, giftMessage: gift, ...(!owner && input.pan ? { panHash: panHash(input.pan) } : {}), ...(owner && !existing.user ? { user: owner.user } : {}) },
         });
         return success(res, { orderNo: existing.orderNo, discountPaise: existing.totals?.discount || 0, totalPaise: existing.totals?.grandTotal });
       }
@@ -606,6 +608,7 @@ function createRouter(env) {
             orderNo: newOrderNo(),
             user: owner?.user,
             customerSnapshot: { name: contact.name, email: contact.email, phone: contact.phone },
+            ...(!owner ? { panHash: panHash(input.pan) } : {}),
             storePickup: input.storePickup,
             shippingAddress: shipping.address,
             items,
@@ -630,7 +633,7 @@ function createRouter(env) {
       if (!order) { if (applied) await releaseCoupon(applied.coupon); throw new Error('Could not allocate an order number'); }
       return created(res, { orderNo: order.orderNo, discountPaise: discount, totalPaise: subtotal - discount });
     } catch (error) {
-      if (error instanceof z.ZodError) return fail(res, 'Please check your contact and delivery details', 400, 'VALIDATION_ERROR');
+      if (error instanceof z.ZodError) return fail(res, firstIssue(error, 'Please check your contact and delivery details'), 400, 'VALIDATION_ERROR');
       next(error);
     }
   });

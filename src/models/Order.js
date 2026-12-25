@@ -48,6 +48,8 @@ const orderSchema = new mongoose.Schema(
       email: String,
       phone: String,
     },
+    // Guest checkout PAN is retained only as an HMAC, matching customer account storage.
+    panHash: { type: String, select: false },
     shippingAddress: { type: mongoose.Schema.Types.Mixed },
     billingAddress: { type: mongoose.Schema.Types.Mixed },
     storePickup: { type: Boolean, default: false },
